@@ -1,0 +1,6 @@
+{
+  "name": "MUSA",
+  "description": "Reproductor musical personal con biblioteca local, playlists, streaming legal, widget nativo y ecualizador.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

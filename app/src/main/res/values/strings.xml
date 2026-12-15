@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">MUSA</string>
+    <string name="widget_compact_desc">Reproductor compacto MUSA con portada y controles</string>
+    <string name="widget_expanded_desc">Reproductor ampliado MUSA con portada, detalles y controles</string>
+    <string name="notification_channel_name">Reproducción musical</string>
+    <string name="notification_channel_desc">Controles de reproducción de MUSA en notificaciones y pantalla bloqueada</string>
+</resources>
