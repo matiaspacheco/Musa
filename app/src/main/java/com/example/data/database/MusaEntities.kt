@@ -6,6 +6,8 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.example.data.model.DownloadRecord
 import com.example.data.model.DownloadStatus
+import com.example.data.model.RadioKind
+import com.example.data.model.RadioStation
 import com.example.data.model.Track
 import com.example.data.model.TrackSourceType
 
@@ -31,7 +33,8 @@ data class SongEntity(
     val sampleRateHz: Int = 0,
     val mimeType: String = "audio/mpeg",
     val licenseName: String? = null,
-    val isAvailable: Boolean = true
+    val isAvailable: Boolean = true,
+    val inLibrary: Boolean = true
 ) {
     fun toDomain(): Track = Track(
         id = id,
@@ -54,7 +57,8 @@ data class SongEntity(
         sampleRateHz = sampleRateHz,
         mimeType = mimeType,
         licenseName = licenseName,
-        isAvailable = isAvailable
+        isAvailable = isAvailable,
+        inLibrary = inLibrary
     )
 
     companion object {
@@ -79,7 +83,56 @@ data class SongEntity(
             sampleRateHz = track.sampleRateHz,
             mimeType = track.mimeType,
             licenseName = track.licenseName,
-            isAvailable = track.isAvailable
+            isAvailable = track.isAvailable,
+            inLibrary = track.inLibrary
+        )
+    }
+}
+
+@Entity(tableName = "radio_stations")
+data class RadioStationEntity(
+    @PrimaryKey val id: String,
+    val kind: String,
+    val name: String,
+    val subtitle: String = "",
+    val streamUrl: String? = null,
+    val frequencyKhz: Int = 0,
+    val artworkUrl: String? = null,
+    val formatLabel: String = "",
+    val isFavorite: Boolean = false,
+    val playCount: Int = 0,
+    val lastPlayedAt: Long = 0L,
+    val dateAdded: Long = System.currentTimeMillis()
+) {
+    fun toDomain(): RadioStation = RadioStation(
+        id = id,
+        kind = runCatching { RadioKind.valueOf(kind) }.getOrDefault(RadioKind.ONLINE),
+        name = name,
+        subtitle = subtitle,
+        streamUrl = streamUrl,
+        frequencyKhz = frequencyKhz,
+        artworkUrl = artworkUrl,
+        formatLabel = formatLabel,
+        isFavorite = isFavorite,
+        playCount = playCount,
+        lastPlayedAt = lastPlayedAt,
+        dateAdded = dateAdded
+    )
+
+    companion object {
+        fun fromDomain(station: RadioStation): RadioStationEntity = RadioStationEntity(
+            id = station.id,
+            kind = station.kind.name,
+            name = station.name,
+            subtitle = station.subtitle,
+            streamUrl = station.streamUrl,
+            frequencyKhz = station.frequencyKhz,
+            artworkUrl = station.artworkUrl,
+            formatLabel = station.formatLabel,
+            isFavorite = station.isFavorite,
+            playCount = station.playCount,
+            lastPlayedAt = station.lastPlayedAt,
+            dateAdded = station.dateAdded
         )
     }
 }

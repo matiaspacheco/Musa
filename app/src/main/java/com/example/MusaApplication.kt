@@ -8,8 +8,10 @@ import com.example.data.local.LocalMusicScanner
 import com.example.data.remote.OnlineMusicRepository
 import com.example.data.repository.MusaRepository
 import com.example.service.MusaAudioEffectsManager
+import com.example.service.MusaEqualizerAudioProcessor
 import com.example.service.MusaSpectrumBufferSink
 import com.example.service.PlaybackController
+import com.example.service.radio.FmRadioController
 
 class MusaApplication : Application() {
 
@@ -30,15 +32,29 @@ class MusaApplication : Application() {
         )
     }
 
+    val equalizerProcessor: MusaEqualizerAudioProcessor by lazy { MusaEqualizerAudioProcessor() }
     val spectrumSink: MusaSpectrumBufferSink by lazy { MusaSpectrumBufferSink() }
-    val audioEffectsManager: MusaAudioEffectsManager by lazy { MusaAudioEffectsManager() }
+    val audioEffectsManager: MusaAudioEffectsManager by lazy {
+        MusaAudioEffectsManager(
+            equalizerProcessor = equalizerProcessor,
+            spectrumSink = spectrumSink
+        )
+    }
+
+    val fmRadioController: FmRadioController by lazy {
+        FmRadioController(
+            context = this,
+            repository = repository
+        )
+    }
 
     val playbackController: PlaybackController by lazy {
         PlaybackController(
             context = this,
             repository = repository,
             preferencesRepository = preferencesRepository,
-            spectrumSink = spectrumSink
+            spectrumSink = spectrumSink,
+            audioEffectsManager = audioEffectsManager
         )
     }
 }

@@ -25,9 +25,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddLink
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.PlaylistRemove
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
@@ -39,6 +45,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
@@ -66,6 +73,8 @@ import coil.compose.SubcomposeAsyncImage
 import com.example.R
 import com.example.core.utils.FormatUtils
 import com.example.data.model.OnlineTrackResult
+import com.example.data.model.Track
+import com.example.ui.theme.MusaHeartAccent
 import com.example.ui.viewmodel.OnlineSourceTab
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -73,22 +82,30 @@ import com.example.ui.viewmodel.OnlineSourceTab
 fun OnlineMusicScreen(
     selectedTab: OnlineSourceTab,
     results: List<OnlineTrackResult>,
+    savedOnlineTracks: List<Track>,
     isLoading: Boolean,
     errorMessage: String?,
     onBack: () -> Unit,
+    onOpenRadioSection: () -> Unit = {},
     onSelectTab: (OnlineSourceTab) -> Unit,
     onSearch: (String, OnlineSourceTab) -> Unit,
     onPlayItem: (OnlineTrackResult) -> Unit,
+    onSaveItemToOnlineLibrary: (OnlineTrackResult) -> Unit,
     onDownloadItem: (OnlineTrackResult) -> Unit,
     onQueueItem: (OnlineTrackResult) -> Unit,
+    onPlaySavedTrack: (Track) -> Unit,
+    onQueueSavedTrack: (Track) -> Unit,
+    onToggleFavoriteSavedTrack: (Track) -> Unit,
+    onRemoveSavedTrack: (Track) -> Unit,
     onAddCustomStream: (String, String, String) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var showCustomStreamDialog by remember { mutableStateOf(false) }
+    val savedIds = remember(savedOnlineTracks) { savedOnlineTracks.map { it.id }.toSet() }
 
     LaunchedEffect(Unit) {
         if (results.isEmpty() && !isLoading) {
-            onSearch("", selectedTab)
+            onSearch("", OnlineSourceTab.ARCHIVE)
         }
     }
 
@@ -97,13 +114,19 @@ fun OnlineMusicScreen(
         topBar = {
             TopAppBar(
                 windowInsets = WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-                title = { Text("Música Online Legal") },
+                title = { Text("Biblioteca Online") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = onOpenRadioSection,
+                        modifier = Modifier.testTag("online_open_radio_btn")
+                    ) {
+                        Icon(Icons.Rounded.Radio, contentDescription = "Ir a Radio FM y Online")
+                    }
                     IconButton(
                         onClick = { showCustomStreamDialog = true },
                         modifier = Modifier.testTag("add_custom_stream_btn")
@@ -121,88 +144,137 @@ fun OnlineMusicScreen(
         ) {
             TabRow(selectedTabIndex = selectedTab.ordinal) {
                 OnlineSourceTab.entries.forEach { tab ->
+                    val label = if (tab == OnlineSourceTab.MY_ONLINE) {
+                        "${tab.label} (${savedOnlineTracks.size})"
+                    } else {
+                        tab.label
+                    }
                     Tab(
                         selected = selectedTab == tab,
-                        onClick = {
-                            onSelectTab(tab)
-                            onSearch(query, tab)
-                        },
-                        text = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        onClick = { onSelectTab(tab) },
+                        text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     )
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = {
-                        Text(
-                            if (selectedTab == OnlineSourceTab.ARCHIVE) {
-                                "Buscar en Internet Archive (jazz, ambient, rock...)"
-                            } else {
-                                "Buscar emisoras de radio online..."
+            if (selectedTab == OnlineSourceTab.ARCHIVE) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = {
+                            Text("Buscar en Internet Archive (jazz, ambient, rock...)")
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSearch(query, OnlineSourceTab.ARCHIVE) }),
+                        trailingIcon = {
+                            IconButton(onClick = { onSearch(query, OnlineSourceTab.ARCHIVE) }) {
+                                Icon(Icons.Rounded.Search, contentDescription = "Buscar")
                             }
-                        )
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onSearch(query, selectedTab) }),
-                    trailingIcon = {
-                        IconButton(onClick = { onSearch(query, selectedTab) }) {
-                            Icon(Icons.Rounded.Search, contentDescription = "Buscar")
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
-            when {
-                isLoading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator()
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text("Consultando fuente legal...", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                when {
+                    isLoading -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator()
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text("Consultando Internet Archive...", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
-                }
-                errorMessage != null -> {
-                    Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("No se pudo conectar", style = MaterialTheme.typography.titleMedium)
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(errorMessage, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Button(onClick = { onSearch(query, selectedTab) }) {
-                                Text("Reintentar")
+                    errorMessage != null -> {
+                        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("No se pudo conectar", style = MaterialTheme.typography.titleMedium)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(errorMessage, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Button(onClick = { onSearch(query, OnlineSourceTab.ARCHIVE) }) {
+                                    Text("Reintentar")
+                                }
+                            }
+                        }
+                    }
+                    results.isEmpty() -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("No se encontraron resultados.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(results, key = { it.id }) { item ->
+                                OnlineResultCard(
+                                    item = item,
+                                    isSavedInOnlineLibrary = item.id in savedIds,
+                                    onPlay = { onPlayItem(item) },
+                                    onSave = { onSaveItemToOnlineLibrary(item) },
+                                    onQueue = { onQueueItem(item) },
+                                    onDownload = { onDownloadItem(item) }
+                                )
                             }
                         }
                     }
                 }
-                results.isEmpty() -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("No se encontraron resultados.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                if (savedOnlineTracks.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudQueue,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Tu Biblioteca Online está vacía",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Guarda canciones desde Internet Archive o agrega streams propios sin mezclarlos con tu música local.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            OutlinedButton(onClick = { onSelectTab(OnlineSourceTab.ARCHIVE) }) {
+                                Text("Explorar Internet Archive")
+                            }
+                        }
                     }
-                }
-                else -> {
+                } else {
                     LazyColumn(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(results, key = { it.id }) { item ->
-                            OnlineResultCard(
-                                item = item,
-                                onPlay = { onPlayItem(item) },
-                                onQueue = { onQueueItem(item) },
-                                onDownload = { onDownloadItem(item) }
+                        items(savedOnlineTracks, key = { it.id }) { track ->
+                            SavedOnlineTrackCard(
+                                track = track,
+                                onPlay = { onPlaySavedTrack(track) },
+                                onQueue = { onQueueSavedTrack(track) },
+                                onToggleFavorite = { onToggleFavoriteSavedTrack(track) },
+                                onRemoveFromLibrary = { onRemoveSavedTrack(track) }
                             )
                         }
                     }
@@ -225,7 +297,9 @@ fun OnlineMusicScreen(
 @Composable
 private fun OnlineResultCard(
     item: OnlineTrackResult,
+    isSavedInOnlineLibrary: Boolean,
     onPlay: () -> Unit,
+    onSave: () -> Unit,
     onQueue: () -> Unit,
     onDownload: () -> Unit
 ) {
@@ -263,7 +337,7 @@ private fun OnlineResultCard(
                         .clip(RoundedCornerShape(14.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.Radio, contentDescription = null)
+                    Icon(Icons.Rounded.CloudQueue, contentDescription = null)
                 }
             }
 
@@ -307,6 +381,13 @@ private fun OnlineResultCard(
             IconButton(onClick = onPlay) {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = "Reproducir")
             }
+            IconButton(onClick = onSave) {
+                Icon(
+                    imageVector = if (isSavedInOnlineLibrary) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
+                    contentDescription = "Guardar en Biblioteca Online",
+                    tint = if (isSavedInOnlineLibrary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             IconButton(onClick = onQueue) {
                 Icon(Icons.Rounded.PlaylistAdd, contentDescription = "Añadir a cola")
             }
@@ -314,6 +395,71 @@ private fun OnlineResultCard(
                 IconButton(onClick = onDownload) {
                     Icon(Icons.Rounded.Download, contentDescription = "Descargar pista autorizada")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedOnlineTrackCard(
+    track: Track,
+    onPlay: () -> Unit,
+    onQueue: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onRemoveFromLibrary: () -> Unit
+) {
+    Card(
+        onClick = onPlay,
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("online_library_card_${track.id}")
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.CloudQueue, contentDescription = null)
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${track.artist} • ${track.mimeType}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = onToggleFavorite) {
+                Icon(
+                    imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = "Favorito",
+                    tint = if (track.isFavorite) MusaHeartAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = onQueue) {
+                Icon(Icons.Rounded.PlaylistAdd, contentDescription = "Añadir a cola")
+            }
+            IconButton(
+                onClick = onRemoveFromLibrary,
+                modifier = Modifier.testTag("remove_online_track_${track.id}")
+            ) {
+                Icon(Icons.Rounded.PlaylistRemove, contentDescription = "Quitar de Biblioteca Online")
             }
         }
     }

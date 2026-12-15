@@ -51,9 +51,9 @@ class MusaSyncAndAboutTest {
     }
 
     @Test
-    fun `version bump matches corrective release 1_0_1 build 2`() {
-        assertEquals("1.0.1", BuildConfig.VERSION_NAME)
-        assertEquals(2, BuildConfig.VERSION_CODE)
+    fun `version bump matches release 1_0_3 build 4`() {
+        assertEquals("1.0.3", BuildConfig.VERSION_NAME)
+        assertEquals(4, BuildConfig.VERSION_CODE)
     }
 
     @Test
@@ -112,7 +112,7 @@ class MusaSyncAndAboutTest {
         assertEquals(2, prunedCount)
 
         // Library only shows local_1 with preserved favorite/playCount and updated title
-        val library = dao.observeAllSongs().first()
+        val library = dao.observeLocalLibrarySongs().first()
         assertEquals(1, library.size)
         assertEquals("Keep Me (Remastered)", library.first().title)
         assertTrue(library.first().isFavorite)
@@ -155,7 +155,7 @@ class MusaSyncAndAboutTest {
             missingSongIds = listOf("local_99")
         )
 
-        assertTrue(dao.observeAllSongs().first().isEmpty())
+        assertTrue(dao.observeLocalLibrarySongs().first().isEmpty())
     }
 
     @Test
@@ -170,7 +170,7 @@ class MusaSyncAndAboutTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("about_version_badge").assertIsDisplayed()
-        composeRule.onNodeWithText("Versión 1.0.1 (Build 2)").assertIsDisplayed()
+        composeRule.onNodeWithText("Versión 1.0.3 (Build 4)").assertIsDisplayed()
         composeRule.onNodeWithText(
             "Creada por Matías Pacheco con la asistencia de ChatGPT y Google AI Studio."
         ).assertIsDisplayed()

@@ -9,7 +9,6 @@ import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -32,7 +31,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
@@ -43,18 +43,22 @@ class MusaPlaybackService : MediaSessionService() {
         const val ACTION_WIDGET_PLAY_PAUSE = "com.example.action.WIDGET_PLAY_PAUSE"
         const val ACTION_WIDGET_NEXT = "com.example.action.WIDGET_NEXT"
         const val ACTION_WIDGET_PREVIOUS = "com.example.action.WIDGET_PREVIOUS"
+        private const val SESSION_POSITION_TICK_MS = 900L
     }
 
     private var mediaSession: MediaSession? = null
     private lateinit var player: ExoPlayer
+    private lateinit var sessionPlayer: MusaSessionPlayer
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var prefsJob: Job? = null
+    private var positionTickerJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
         createPlaybackNotificationChannel()
 
         val app = application as MusaApplication
+        val equalizerProcessor = app.equalizerProcessor
         val spectrumSink = app.spectrumSink
         val effectsManager = app.audioEffectsManager
 
@@ -67,7 +71,12 @@ class MusaPlaybackService : MediaSessionService() {
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf(TeeAudioProcessor(spectrumSink)))
+                    .setAudioProcessors(
+                        arrayOf(
+                            equalizerProcessor,
+                            TeeAudioProcessor(spectrumSink)
+                        )
+                    )
                     .build()
             }
         }
@@ -88,39 +97,40 @@ class MusaPlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
+        sessionPlayer = MusaSessionPlayer(player)
+
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying) {
+                if (isPlaying) {
+                    startPositionTicker()
+                } else {
+                    stopPositionTicker()
                     spectrumSink.resetIdle()
+                    sessionPlayer.notifyPositionSyncTick()
                 }
                 updateWidgetsNow()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) {
+                    sessionPlayer.notifyPositionSyncTick()
+                }
+                if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+                    stopPositionTicker()
+                    spectrumSink.resetIdle()
+                }
             }
 
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
                 updateWidgetsNow()
             }
 
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                serviceScope.launch {
-                    val prefs = app.preferencesRepository.preferencesFlow.first()
-                    effectsManager.attachToSession(audioSessionId, prefs)
-                }
-            }
-
             override fun onPlayerError(error: PlaybackException) {
+                stopPositionTicker()
                 spectrumSink.resetIdle()
                 updateWidgetsNow()
             }
         })
-
-        val sessionPlayer = object : ForwardingPlayer(player) {
-            override fun getDuration(): Long {
-                val raw = super.getDuration()
-                if (raw != C.TIME_UNSET && raw > 0L) return raw
-                val metaDur = currentMediaItem?.mediaMetadata?.durationMs
-                return if (metaDur != null && metaDur > 0L) metaDur else raw
-            }
-        }
 
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -149,6 +159,21 @@ class MusaPlaybackService : MediaSessionService() {
                 effectsManager.applyPreferences(prefs)
             }
         }
+    }
+
+    private fun startPositionTicker() {
+        if (positionTickerJob?.isActive == true) return
+        positionTickerJob = serviceScope.launch {
+            while (isActive && player.isPlaying) {
+                sessionPlayer.notifyPositionSyncTick()
+                delay(SESSION_POSITION_TICK_MS)
+            }
+        }
+    }
+
+    private fun stopPositionTicker() {
+        positionTickerJob?.cancel()
+        positionTickerJob = null
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -196,6 +221,7 @@ class MusaPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        stopPositionTicker()
         prefsJob?.cancel()
         serviceScope.cancel()
         (application as MusaApplication).audioEffectsManager.release()

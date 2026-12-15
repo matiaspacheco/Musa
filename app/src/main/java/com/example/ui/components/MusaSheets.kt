@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AudioFile
@@ -33,8 +35,11 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.PlaylistRemove
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -54,6 +59,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -111,6 +117,9 @@ fun MusaDrawerSheetContent(
         DrawerEntry("Playlists y Favoritos", Icons.Rounded.QueueMusic, currentRoute == "playlists") {
             onNavigate("playlists"); onCloseDrawer()
         }
+        DrawerEntry("Radio (FM y Online)", Icons.Rounded.Radio, currentRoute == "radio") {
+            onNavigate("radio"); onCloseDrawer()
+        }
         DrawerEntry("Música Online Legal", Icons.Rounded.CloudQueue, currentRoute == "online") {
             onNavigate("online"); onCloseDrawer()
         }
@@ -158,7 +167,8 @@ fun LibraryOptionsSheet(
     onSelectSort: (LibrarySortOrder) -> Unit,
     onSelectArtist: (String) -> Unit,
     onSelectAlbum: (String) -> Unit,
-    onFindDuplicates: () -> Unit
+    onFindDuplicates: () -> Unit,
+    onOpenEqualizer: () -> Unit = {}
 ) {
     var mode by remember { mutableStateOf("main") }
 
@@ -196,6 +206,9 @@ fun LibraryOptionsSheet(
                     }
                     OptionItem("Detectar archivos duplicados", Icons.Rounded.FindReplace) {
                         onFindDuplicates(); onDismiss()
+                    }
+                    OptionItem("Ecualizador de audio", Icons.Rounded.Equalizer) {
+                        onOpenEqualizer(); onDismiss()
                     }
                 }
                 "sort" -> {
@@ -268,10 +281,12 @@ fun TrackOptionsSheet(
     track: Track,
     playlists: List<PlaylistSummary>,
     onDismiss: () -> Unit,
+    onPlayTrack: (Track) -> Unit = {},
     onToggleFavorite: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Long, Track) -> Unit,
     onCreatePlaylistWithTrack: (String, Track) -> Unit,
+    onRemoveFromLibrary: ((Track) -> Unit)? = null,
     onOpenEqualizer: () -> Unit
 ) {
     var showPlaylistPicker by remember { mutableStateOf(false) }
@@ -281,7 +296,12 @@ fun TrackOptionsSheet(
         label = "heart_pop"
     )
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -312,13 +332,73 @@ fun TrackOptionsSheet(
             HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
 
             if (!showPlaylistPicker) {
-                OptionItem("Añadir a playlist", Icons.Rounded.PlaylistAdd) {
-                    showPlaylistPicker = true
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                OptionItem(
+                    label = "Reproducir",
+                    icon = Icons.Rounded.PlayArrow,
+                    modifier = Modifier.testTag("sheet_option_play")
+                ) {
+                    onPlayTrack(track); onDismiss()
                 }
-                OptionItem("Añadir a la cola", Icons.Rounded.QueueMusic) {
-                    onAddToQueue(track); onDismiss()
+                OptionItem(
+                    label = if (track.isFavorite) "Quitar de favoritos" else "Agregar a favoritos",
+                    icon = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    modifier = Modifier.testTag("sheet_option_favorite")
+                ) {
+                    onToggleFavorite(track); onDismiss()
                 }
-                OptionItem("Ecualizador de audio", Icons.Rounded.GraphicEq) {
+                if (!track.isLiveStream) {
+                    OptionItem(
+                        label = "Agregar a playlist",
+                        icon = Icons.Rounded.PlaylistAdd,
+                        modifier = Modifier.testTag("sheet_option_playlist")
+                    ) {
+                        showPlaylistPicker = true
+                    }
+                    OptionItem(
+                        label = "Agregar a la cola",
+                        icon = Icons.Rounded.QueueMusic,
+                        modifier = Modifier.testTag("sheet_option_queue")
+                    ) {
+                        onAddToQueue(track); onDismiss()
+                    }
+                }
+                if (onRemoveFromLibrary != null && track.inLibrary && !track.isLiveStream) {
+                    val removeSubtitle = when (track.sourceType) {
+                        com.example.data.model.TrackSourceType.LOCAL,
+                        com.example.data.model.TrackSourceType.DOWNLOADED ->
+                            "No elimina el archivo del teléfono ni tus playlists"
+                        else -> "Solo se quita de tu Biblioteca Online"
+                    }
+                    ListItem(
+                        headlineContent = { Text("Quitar de la biblioteca") },
+                        supportingContent = {
+                            Text(
+                                removeSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        leadingContent = {
+                            Icon(Icons.Rounded.PlaylistRemove, contentDescription = null)
+                        },
+                        modifier = Modifier
+                            .clickable {
+                                onRemoveFromLibrary(track)
+                                onDismiss()
+                            }
+                            .testTag("sheet_option_remove_from_library")
+                    )
+                }
+                OptionItem(
+                    label = "Ecualizador de audio",
+                    icon = Icons.Rounded.GraphicEq,
+                    modifier = Modifier.testTag("sheet_option_equalizer")
+                ) {
                     onOpenEqualizer(); onDismiss()
                 }
                 Surface(
@@ -337,6 +417,7 @@ fun TrackOptionsSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
                 }
             } else {
                 Text(
@@ -508,11 +589,12 @@ fun DuplicateManagerDialog(
 private fun OptionItem(
     label: String,
     icon: ImageVector,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     ListItem(
         headlineContent = { Text(label) },
         leadingContent = { Icon(icon, contentDescription = null) },
-        modifier = Modifier.clickable(onClick = onClick)
+        modifier = modifier.clickable(onClick = onClick)
     )
 }

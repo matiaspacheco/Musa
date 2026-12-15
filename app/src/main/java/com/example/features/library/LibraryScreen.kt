@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -487,6 +488,20 @@ private fun SongListRow(
             ),
             color = if (isCurrent) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        IconButton(
+            onClick = onLongClick,
+            modifier = Modifier
+                .size(36.dp)
+                .testTag("song_menu_${track.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = "Opciones de ${track.title}",
+                tint = MaterialTheme.colorScheme.outlineVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 

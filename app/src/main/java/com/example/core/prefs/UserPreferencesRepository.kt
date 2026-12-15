@@ -10,10 +10,12 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.local.LibraryFilterConfig
+import com.example.data.model.EqualizerPresets
 import com.example.data.model.LibrarySortOrder
 import com.example.data.model.RepeatModeState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.util.Locale
 
 private val Context.musaDataStore by preferencesDataStore(name = "musa_preferences")
 
@@ -26,11 +28,10 @@ data class UserPreferences(
     val lastTrackId: String? = null,
     val lastPositionMs: Long = 0L,
     val equalizerEnabled: Boolean = false,
-    val equalizerPresetIndex: Int = -1,
-    val equalizerBandLevels: List<Int> = emptyList(),
-    val bassBoostStrength: Int = 0,
-    val virtualizerStrength: Int = 0,
-    val loudnessEnabled: Boolean = false,
+    val equalizerPresetId: String = EqualizerPresets.PRESET_NORMAL,
+    val equalizerBandLevelsDb: List<Float> = EqualizerPresets.FLAT_GAINS_DB,
+    val customEqualizerBandLevelsDb: List<Float> = EqualizerPresets.FLAT_GAINS_DB,
+    val hasCustomEqualizerSaved: Boolean = false,
     val gaplessEnabled: Boolean = true,
     val volume: Float = 1f,
     val excludeWhatsApp: Boolean = true,
@@ -67,11 +68,10 @@ class UserPreferencesRepository(private val context: Context) {
         val LAST_TRACK_ID = stringPreferencesKey("last_track_id")
         val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
         val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
-        val EQ_PRESET = intPreferencesKey("eq_preset")
-        val EQ_BANDS = stringPreferencesKey("eq_bands")
-        val BASS_BOOST = intPreferencesKey("bass_boost")
-        val VIRTUALIZER = intPreferencesKey("virtualizer")
-        val LOUDNESS = booleanPreferencesKey("loudness")
+        val EQ_PRESET_ID = stringPreferencesKey("eq_preset_id")
+        val EQ_BANDS_DB = stringPreferencesKey("eq_bands_db")
+        val EQ_CUSTOM_BANDS_DB = stringPreferencesKey("eq_custom_bands_db")
+        val EQ_HAS_CUSTOM = booleanPreferencesKey("eq_has_custom")
         val GAPLESS = booleanPreferencesKey("gapless")
         val VOLUME = floatPreferencesKey("volume")
 
@@ -95,9 +95,12 @@ class UserPreferencesRepository(private val context: Context) {
             RepeatModeState.valueOf(prefs[Keys.REPEAT_MODE] ?: RepeatModeState.OFF.name)
         }.getOrDefault(RepeatModeState.OFF)
 
-        val bands = (prefs[Keys.EQ_BANDS] ?: "")
-            .split(",")
-            .mapNotNull { it.trim().toIntOrNull() }
+        val presetId = prefs[Keys.EQ_PRESET_ID]
+            ?.takeIf { EqualizerPresets.findById(it) != null }
+            ?: EqualizerPresets.PRESET_NORMAL
+
+        val bandsDb = parseGainsList(prefs[Keys.EQ_BANDS_DB])
+        val customBandsDb = parseGainsList(prefs[Keys.EQ_CUSTOM_BANDS_DB])
 
         UserPreferences(
             darkTheme = prefs[Keys.DARK_THEME] ?: false,
@@ -108,11 +111,10 @@ class UserPreferencesRepository(private val context: Context) {
             lastTrackId = prefs[Keys.LAST_TRACK_ID],
             lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
             equalizerEnabled = prefs[Keys.EQ_ENABLED] ?: false,
-            equalizerPresetIndex = prefs[Keys.EQ_PRESET] ?: -1,
-            equalizerBandLevels = bands,
-            bassBoostStrength = prefs[Keys.BASS_BOOST] ?: 0,
-            virtualizerStrength = prefs[Keys.VIRTUALIZER] ?: 0,
-            loudnessEnabled = prefs[Keys.LOUDNESS] ?: false,
+            equalizerPresetId = presetId,
+            equalizerBandLevelsDb = bandsDb,
+            customEqualizerBandLevelsDb = customBandsDb,
+            hasCustomEqualizerSaved = prefs[Keys.EQ_HAS_CUSTOM] ?: false,
             gaplessEnabled = prefs[Keys.GAPLESS] ?: true,
             volume = prefs[Keys.VOLUME] ?: 1f,
             excludeWhatsApp = prefs[Keys.FILTER_EXCLUDE_WHATSAPP] ?: true,
@@ -126,6 +128,17 @@ class UserPreferencesRepository(private val context: Context) {
             allowedFolders = prefs[Keys.FILTER_ALLOWED_FOLDERS] ?: emptySet()
         )
     }
+
+    private fun parseGainsList(raw: String?): List<Float> {
+        if (raw.isNullOrBlank()) return EqualizerPresets.FLAT_GAINS_DB
+        val parsed = raw.split(",").mapNotNull { it.trim().toFloatOrNull() }
+        return if (parsed.isEmpty()) EqualizerPresets.FLAT_GAINS_DB else EqualizerPresets.normalizeGains(parsed)
+    }
+
+    private fun formatGainsList(gains: List<Float>): String =
+        EqualizerPresets.normalizeGains(gains).joinToString(",") {
+            String.format(Locale.US, "%.2f", it)
+        }
 
     suspend fun setDarkTheme(enabled: Boolean) {
         context.musaDataStore.edit { it[Keys.DARK_THEME] = enabled }
@@ -155,19 +168,17 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setEqualizerConfig(
         enabled: Boolean,
-        presetIndex: Int,
-        bandLevels: List<Int>,
-        bassBoost: Int,
-        virtualizer: Int,
-        loudness: Boolean
+        presetId: String,
+        bandLevelsDb: List<Float>,
+        customBandLevelsDb: List<Float>,
+        hasCustomSaved: Boolean
     ) {
         context.musaDataStore.edit {
             it[Keys.EQ_ENABLED] = enabled
-            it[Keys.EQ_PRESET] = presetIndex
-            it[Keys.EQ_BANDS] = bandLevels.joinToString(",")
-            it[Keys.BASS_BOOST] = bassBoost
-            it[Keys.VIRTUALIZER] = virtualizer
-            it[Keys.LOUDNESS] = loudness
+            it[Keys.EQ_PRESET_ID] = presetId
+            it[Keys.EQ_BANDS_DB] = formatGainsList(bandLevelsDb)
+            it[Keys.EQ_CUSTOM_BANDS_DB] = formatGainsList(customBandLevelsDb)
+            it[Keys.EQ_HAS_CUSTOM] = hasCustomSaved
         }
     }
 

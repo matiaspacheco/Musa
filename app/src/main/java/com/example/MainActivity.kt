@@ -59,6 +59,7 @@ import com.example.features.library.LibraryScreen
 import com.example.features.online.OnlineMusicScreen
 import com.example.features.player.FullPlayerScreen
 import com.example.features.playlists.PlaylistsScreen
+import com.example.features.radio.RadioScreen
 import com.example.features.settings.SettingsScreen
 import com.example.features.splash.SplashScreen
 import com.example.ui.components.DuplicateManagerDialog
@@ -75,6 +76,7 @@ object MusaRoutes {
     const val LIBRARY = "library"
     const val PLAYER = "player"
     const val PLAYLISTS = "playlists"
+    const val RADIO = "radio"
     const val ONLINE = "online"
     const val DOWNLOADS = "downloads"
     const val EQUALIZER = "equalizer"
@@ -142,6 +144,11 @@ fun MusaAppRoot(
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val equalizerState by viewModel.equalizerState.collectAsStateWithLifecycle()
     val allSongs by viewModel.allSongs.collectAsStateWithLifecycle()
+    val onlineLibrarySongs by viewModel.onlineLibrarySongs.collectAsStateWithLifecycle()
+    val allAvailableMusicSongs by viewModel.allAvailableMusicSongs.collectAsStateWithLifecycle()
+    val onlineRadioStations by viewModel.onlineRadioStations.collectAsStateWithLifecycle()
+    val fmRadioStations by viewModel.fmRadioStations.collectAsStateWithLifecycle()
+    val fmRadioState by viewModel.fmRadioState.collectAsStateWithLifecycle()
     val filteredSongs by viewModel.filteredSongs.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
     val recentlyPlayed by viewModel.recentlyPlayed.collectAsStateWithLifecycle()
@@ -161,6 +168,9 @@ fun MusaAppRoot(
     val onlineResults by viewModel.onlineResults.collectAsStateWithLifecycle()
     val onlineLoading by viewModel.onlineLoading.collectAsStateWithLifecycle()
     val onlineError by viewModel.onlineError.collectAsStateWithLifecycle()
+    val radioSearchResults by viewModel.radioSearchResults.collectAsStateWithLifecycle()
+    val radioLoading by viewModel.radioLoading.collectAsStateWithLifecycle()
+    val radioError by viewModel.radioError.collectAsStateWithLifecycle()
 
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
@@ -269,6 +279,12 @@ fun MusaAppRoot(
         playbackState.errorMessage?.let { err ->
             snackbarHostState.showSnackbar(err)
             viewModel.clearPlaybackError()
+        }
+    }
+    LaunchedEffect(fmRadioState.statusMessage) {
+        fmRadioState.statusMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearFmStatusMessage()
         }
     }
 
@@ -407,14 +423,17 @@ fun MusaAppRoot(
                                         onSkipPrevious = viewModel::skipPrevious,
                                         onSeekFraction = viewModel::seekToFraction,
                                         onToggleShuffle = viewModel::toggleShuffle,
-                                        onCycleRepeatMode = viewModel::cycleRepeatMode
+                                        onCycleRepeatMode = viewModel::cycleRepeatMode,
+                                        onOpenEqualizer = {
+                                            navController.navigate(MusaRoutes.EQUALIZER) { launchSingleTop = true }
+                                        }
                                     )
                                 }
 
                                 composable(MusaRoutes.PLAYLISTS) {
                                     PlaylistsScreen(
                                         playlists = playlists,
-                                        allSongs = allSongs,
+                                        allSongs = allAvailableMusicSongs,
                                         favorites = favorites,
                                         recentlyPlayed = recentlyPlayed,
                                         mostPlayed = mostPlayed,
@@ -436,19 +455,62 @@ fun MusaAppRoot(
                                     )
                                 }
 
+                                composable(MusaRoutes.RADIO) {
+                                    RadioScreen(
+                                        fmState = fmRadioState,
+                                        fmFavoriteStations = fmRadioStations,
+                                        onlineStations = onlineRadioStations,
+                                        onlineSearchResults = radioSearchResults,
+                                        isRadioLoading = radioLoading,
+                                        radioError = radioError,
+                                        onBack = { navController.popBackStack() },
+                                        onRefreshFmDiagnostics = viewModel::refreshFmDiagnostics,
+                                        onToggleFmPower = viewModel::toggleFmPower,
+                                        onTuneFmFrequency = viewModel::tuneFmFrequency,
+                                        onStepFmFrequency = viewModel::stepFmFrequency,
+                                        onToggleFmScan = { viewModel.toggleFmScan(true) },
+                                        onToggleFmMute = viewModel::toggleFmMute,
+                                        onSelectFmBand = viewModel::setFmBandRegion,
+                                        onSaveFmFavorite = viewModel::saveCurrentFmAsFavorite,
+                                        onPlaySavedStation = { station ->
+                                            viewModel.playSavedRadioStation(station)
+                                            if (station.kind == com.example.data.model.RadioKind.ONLINE) {
+                                                navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
+                                            }
+                                        },
+                                        onToggleStationFavorite = viewModel::toggleRadioStationFavorite,
+                                        onDeleteSavedStation = viewModel::deleteRadioStation,
+                                        onSearchOnlineRadios = viewModel::searchOnlineRadios,
+                                        onPlayOnlineRadioResult = { item ->
+                                            viewModel.playOnlineRadioResult(item)
+                                            navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
+                                        },
+                                        onSaveOnlineRadioResult = viewModel::saveOnlineRadioResult,
+                                        onAddCustomOnlineRadio = { name, sub, url ->
+                                            viewModel.addCustomOnlineRadio(name, sub, url, playNow = true)
+                                            navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
+                                        }
+                                    )
+                                }
+
                                 composable(MusaRoutes.ONLINE) {
                                     OnlineMusicScreen(
                                         selectedTab = onlineTab,
                                         results = onlineResults,
+                                        savedOnlineTracks = onlineLibrarySongs,
                                         isLoading = onlineLoading,
                                         errorMessage = onlineError,
                                         onBack = { navController.popBackStack() },
+                                        onOpenRadioSection = {
+                                            navController.navigate(MusaRoutes.RADIO) { launchSingleTop = true }
+                                        },
                                         onSelectTab = viewModel::setOnlineTab,
                                         onSearch = viewModel::searchOnline,
                                         onPlayItem = { item ->
                                             viewModel.playOnlineResult(item)
                                             navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
                                         },
+                                        onSaveItemToOnlineLibrary = viewModel::saveOnlineResultToLibrary,
                                         onDownloadItem = viewModel::downloadOnlineResult,
                                         onQueueItem = { item ->
                                             val track = Track(
@@ -462,10 +524,18 @@ fun MusaAppRoot(
                                                 sourceType = item.sourceType,
                                                 remoteUrl = item.streamUrl,
                                                 mimeType = item.formatLabel,
-                                                licenseName = item.licenseName
+                                                licenseName = item.licenseName,
+                                                inLibrary = false
                                             )
                                             viewModel.addToQueue(track)
                                         },
+                                        onPlaySavedTrack = { track ->
+                                            viewModel.playSingleTrack(track)
+                                            navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
+                                        },
+                                        onQueueSavedTrack = viewModel::addToQueue,
+                                        onToggleFavoriteSavedTrack = viewModel::toggleFavorite,
+                                        onRemoveSavedTrack = viewModel::removeFromLibrary,
                                         onAddCustomStream = { title, artist, url ->
                                             viewModel.addCustomStream(title, artist, url)
                                             navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
@@ -494,13 +564,14 @@ fun MusaAppRoot(
                                         equalizerState = equalizerState,
                                         preferences = preferences,
                                         currentTrack = playbackState.currentTrack,
+                                        isPlaying = playbackState.isPlaying,
+                                        spectrumBars = playbackState.equalizerSpectrumBars,
                                         onBack = { navController.popBackStack() },
                                         onToggleEnabled = viewModel::setEqualizerEnabled,
                                         onSelectPreset = viewModel::selectEqualizerPreset,
-                                        onBandLevelChange = viewModel::setEqualizerBand,
-                                        onBassBoostChange = viewModel::setBassBoost,
-                                        onVirtualizerChange = viewModel::setVirtualizer,
-                                        onLoudnessChange = viewModel::setLoudnessEnabled
+                                        onBandGainChange = viewModel::setEqualizerBandDb,
+                                        onSaveCustom = viewModel::saveCustomEqualizerPreset,
+                                        onReset = viewModel::resetEqualizer
                                     )
                                 }
 
@@ -595,22 +666,27 @@ fun MusaAppRoot(
                             onFindDuplicates = {
                                 viewModel.detectDuplicates()
                                 showDuplicatesDialog = true
+                            },
+                            onOpenEqualizer = {
+                                navController.navigate(MusaRoutes.EQUALIZER) { launchSingleTop = true }
                             }
                         )
                     }
 
                     trackForOptions?.let { target ->
-                        val liveTrack = allSongs.firstOrNull { it.id == target.id } ?: target
+                        val liveTrack = allAvailableMusicSongs.firstOrNull { it.id == target.id } ?: target
                         TrackOptionsSheet(
                             track = liveTrack,
                             playlists = playlists,
                             onDismiss = { trackForOptions = null },
+                            onPlayTrack = { tr -> viewModel.playSingleTrack(tr) },
                             onToggleFavorite = viewModel::toggleFavorite,
                             onAddToQueue = viewModel::addToQueue,
                             onAddToPlaylist = viewModel::addSongToPlaylist,
                             onCreatePlaylistWithTrack = { name, tr ->
                                 viewModel.createPlaylist(name, tr)
                             },
+                            onRemoveFromLibrary = viewModel::removeFromLibrary,
                             onOpenEqualizer = {
                                 navController.navigate(MusaRoutes.EQUALIZER) { launchSingleTop = true }
                             }

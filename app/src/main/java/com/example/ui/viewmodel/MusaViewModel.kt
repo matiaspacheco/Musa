@@ -13,11 +13,15 @@ import com.example.MusaApplication
 import com.example.core.prefs.UserPreferences
 import com.example.data.local.DuplicateGroup
 import com.example.data.model.DownloadRecord
+import com.example.data.model.EqualizerPresets
 import com.example.data.model.EqualizerUiState
+import com.example.data.model.FmBandRegion
+import com.example.data.model.FmRadioUiState
 import com.example.data.model.LibrarySortOrder
 import com.example.data.model.OnlineTrackResult
 import com.example.data.model.PlaybackUiState
 import com.example.data.model.PlaylistSummary
+import com.example.data.model.RadioStation
 import com.example.data.model.Track
 import com.example.data.model.TrackSourceType
 import kotlinx.coroutines.Job
@@ -40,8 +44,13 @@ enum class LibraryCollectionFilter(val label: String) {
 }
 
 enum class OnlineSourceTab(val label: String) {
-    ARCHIVE("Internet Archive (CC)"),
-    RADIO("Radios Online")
+    ARCHIVE("Explorar (Archive CC)"),
+    MY_ONLINE("Mi Biblioteca Online")
+}
+
+enum class RadioSectionTab(val label: String) {
+    FM("Radio FM"),
+    ONLINE("Radio Online")
 }
 
 class MusaViewModel(application: Application) : AndroidViewModel(application) {
@@ -51,6 +60,7 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
     private val preferencesRepo = app.preferencesRepository
     private val playbackController = app.playbackController
     private val audioEffects = app.audioEffectsManager
+    private val fmRadioController = app.fmRadioController
 
     val preferences: StateFlow<UserPreferences> = preferencesRepo.preferencesFlow.stateIn(
         viewModelScope,
@@ -60,10 +70,31 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
 
     val playbackState: StateFlow<PlaybackUiState> = playbackController.playbackState
     val equalizerState: StateFlow<EqualizerUiState> = audioEffects.state
+    val fmRadioState: StateFlow<FmRadioUiState> = fmRadioController.uiState
 
-    val allSongs: StateFlow<List<Track>> = repository.allSongs.stateIn(
+    /** LocalLibrary: exclusivamente archivos de audio físicos del teléfono / tarjeta SD. */
+    val allSongs: StateFlow<List<Track>> = repository.localLibrarySongs.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
     )
+
+    /** OnlineLibrary: canciones online guardadas/administradas independientemente. */
+    val onlineLibrarySongs: StateFlow<List<Track>> = repository.onlineLibrarySongs.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    /** Todas las pistas musicales disponibles (sin radios) para picker de playlists y sync de cola. */
+    val allAvailableMusicSongs: StateFlow<List<Track>> = repository.allSongs.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    /** RadioLibrary: emisoras guardadas / favoritas de FM y Online. */
+    val onlineRadioStations: StateFlow<List<RadioStation>> = repository.onlineRadioStations.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+    val fmRadioStations: StateFlow<List<RadioStation>> = repository.fmRadioStations.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
     val favorites: StateFlow<List<Track>> = repository.favorites.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
     )
@@ -107,7 +138,7 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
-    // Online
+    // Online Music
     private val _onlineTab = MutableStateFlow(OnlineSourceTab.ARCHIVE)
     val onlineTab: StateFlow<OnlineSourceTab> = _onlineTab.asStateFlow()
 
@@ -120,12 +151,19 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
     private val _onlineError = MutableStateFlow<String?>(null)
     val onlineError: StateFlow<String?> = _onlineError.asStateFlow()
 
+    // Radio Online Search
+    private val _radioSearchResults = MutableStateFlow<List<OnlineTrackResult>>(emptyList())
+    val radioSearchResults: StateFlow<List<OnlineTrackResult>> = _radioSearchResults.asStateFlow()
+
+    private val _radioLoading = MutableStateFlow(false)
+    val radioLoading: StateFlow<Boolean> = _radioLoading.asStateFlow()
+
+    private val _radioError = MutableStateFlow<String?>(null)
+    val radioError: StateFlow<String?> = _radioError.asStateFlow()
+
     val filteredSongs: StateFlow<List<Track>> = combine(
         allSongs,
-        favorites,
-        recentlyPlayed,
-        mostPlayed,
-        recentlyAdded,
+        downloadedSongs,
         _collectionFilter,
         _searchQuery,
         _selectedArtist,
@@ -133,30 +171,22 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
         preferences
     ) { values ->
         @Suppress("UNCHECKED_CAST")
-        val all = values[0] as List<Track>
+        val local = values[0] as List<Track>
         @Suppress("UNCHECKED_CAST")
-        val favs = values[1] as List<Track>
-        @Suppress("UNCHECKED_CAST")
-        val recent = values[2] as List<Track>
-        @Suppress("UNCHECKED_CAST")
-        val most = values[3] as List<Track>
-        @Suppress("UNCHECKED_CAST")
-        val added = values[4] as List<Track>
-        val filter = values[5] as LibraryCollectionFilter
-        val query = values[6] as String
-        val artistFilter = values[7] as String?
-        val albumFilter = values[8] as String?
-        val prefs = values[9] as UserPreferences
+        val downloaded = values[1] as List<Track>
+        val filter = values[2] as LibraryCollectionFilter
+        val query = values[3] as String
+        val artistFilter = values[4] as String?
+        val albumFilter = values[5] as String?
+        val prefs = values[6] as UserPreferences
 
         val base = when (filter) {
-            LibraryCollectionFilter.ALL -> all
-            LibraryCollectionFilter.FAVORITES -> favs
-            LibraryCollectionFilter.RECENT -> recent
-            LibraryCollectionFilter.MOST_PLAYED -> most
-            LibraryCollectionFilter.RECENTLY_ADDED -> added
-            LibraryCollectionFilter.OFFLINE -> all.filter {
-                it.sourceType == TrackSourceType.LOCAL || it.sourceType == TrackSourceType.DOWNLOADED
-            }
+            LibraryCollectionFilter.ALL -> local
+            LibraryCollectionFilter.FAVORITES -> local.filter { it.isFavorite }
+            LibraryCollectionFilter.RECENT -> local.filter { it.lastPlayedAt > 0L }.sortedByDescending { it.lastPlayedAt }
+            LibraryCollectionFilter.MOST_PLAYED -> local.filter { it.playCount > 0 }.sortedByDescending { it.playCount }
+            LibraryCollectionFilter.RECENTLY_ADDED -> local.sortedByDescending { it.dateAdded }
+            LibraryCollectionFilter.OFFLINE -> (local + downloaded).distinctBy { it.id }
         }
 
         val byArtistAlbum = base.filter { track ->
@@ -216,11 +246,16 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch {
-            allSongs.collect { songs ->
+            allAvailableMusicSongs.collect { songs ->
                 playbackController.refreshTrackMetadata(
                     updatedTracks = songs,
                     pruneMissingLocal = hasCompletedSync
                 )
+            }
+        }
+        viewModelScope.launch {
+            preferencesRepo.preferencesFlow.collect { prefs ->
+                audioEffects.applyPreferences(prefs)
             }
         }
     }
@@ -341,6 +376,26 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun removeFromLibrary(track: Track) {
+        viewModelScope.launch {
+            repository.removeSongFromLibrary(track)
+            _statusMessage.value = when (track.sourceType) {
+                TrackSourceType.LOCAL, TrackSourceType.DOWNLOADED ->
+                    "\"${track.title}\" quitada de la biblioteca (archivo conservado en el teléfono)"
+                TrackSourceType.ARCHIVE_ORG, TrackSourceType.CUSTOM_STREAM ->
+                    "\"${track.title}\" quitada de la biblioteca online"
+                TrackSourceType.RADIO_LIVE, TrackSourceType.FM_RADIO ->
+                    "\"${track.title}\" quitada de radios guardadas"
+            }
+        }
+    }
+
+    fun restoreToLibrary(trackId: String) {
+        viewModelScope.launch {
+            repository.restoreSongToLibrary(trackId)
+        }
+    }
+
     fun playTracks(tracks: List<Track>, index: Int) {
         playbackController.playQueue(tracks, index)
     }
@@ -424,20 +479,18 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Online Music ---
+    // --- Online Music (OnlineLibrary independiente) ---
     fun setOnlineTab(tab: OnlineSourceTab) {
         _onlineTab.value = tab
     }
 
     fun searchOnline(query: String, tab: OnlineSourceTab = _onlineTab.value) {
         _onlineTab.value = tab
+        if (tab != OnlineSourceTab.ARCHIVE) return
         viewModelScope.launch {
             _onlineLoading.value = true
             _onlineError.value = null
-            val result = when (tab) {
-                OnlineSourceTab.ARCHIVE -> repository.searchInternetArchive(query)
-                OnlineSourceTab.RADIO -> repository.searchRadioStations(query)
-            }
+            val result = repository.searchInternetArchive(query)
             _onlineLoading.value = false
             result.onSuccess { list ->
                 _onlineResults.value = list
@@ -448,8 +501,15 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playOnlineResult(item: OnlineTrackResult) {
-        val track = repository.onlineResultToTrack(item)
+        val track = repository.onlineResultToTrack(item, inLibrary = false)
         playbackController.playSingleTrack(track)
+    }
+
+    fun saveOnlineResultToLibrary(item: OnlineTrackResult) {
+        viewModelScope.launch {
+            repository.saveToOnlineLibrary(item)
+            _statusMessage.value = "\"${item.title}\" guardada en Mi Biblioteca Online"
+        }
     }
 
     fun downloadOnlineResult(item: OnlineTrackResult) {
@@ -470,9 +530,87 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val track = repository.addCustomStream(title, artist, clean)
             playbackController.playSingleTrack(track)
-            _statusMessage.value = "Stream añadido y reproduciendo"
+            _statusMessage.value = "Stream añadido a Biblioteca Online"
         }
     }
+
+    // --- RadioLibrary (Radio FM + Radio Online) ---
+    fun searchOnlineRadios(query: String) {
+        viewModelScope.launch {
+            _radioLoading.value = true
+            _radioError.value = null
+            val result = repository.searchRadioStations(query)
+            _radioLoading.value = false
+            result.onSuccess { list ->
+                _radioSearchResults.value = list
+            }.onFailure { err ->
+                _radioError.value = err.message ?: "Error al consultar emisoras online"
+            }
+        }
+    }
+
+    fun playOnlineRadioResult(item: OnlineTrackResult) {
+        val track = repository.onlineResultToTrack(item, inLibrary = false)
+        playbackController.playSingleTrack(track)
+    }
+
+    fun playSavedRadioStation(station: RadioStation) {
+        if (station.kind == com.example.data.model.RadioKind.FM) {
+            fmRadioController.tuneToSavedStation(station)
+            return
+        }
+        val url = station.streamUrl
+        if (url.isNullOrBlank()) {
+            _statusMessage.value = "Esta emisora no tiene URL válida."
+            return
+        }
+        playbackController.playSingleTrack(station.toPlaybackTrack())
+    }
+
+    fun saveOnlineRadioResult(item: OnlineTrackResult) {
+        viewModelScope.launch {
+            repository.saveOnlineRadioStation(item, favorite = true)
+            _statusMessage.value = "\"${item.title}\" guardada en Radio Online"
+        }
+    }
+
+    fun addCustomOnlineRadio(name: String, subtitle: String, streamUrl: String, playNow: Boolean = true) {
+        val clean = streamUrl.trim()
+        if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+            _statusMessage.value = "Ingresa una URL de radio HTTP o HTTPS válida."
+            return
+        }
+        viewModelScope.launch {
+            val station = repository.addCustomOnlineRadio(name, subtitle, clean)
+            if (playNow) {
+                playbackController.playSingleTrack(station.toPlaybackTrack())
+            }
+            _statusMessage.value = "Emisora \"${station.name}\" guardada en Radio"
+        }
+    }
+
+    fun toggleRadioStationFavorite(station: RadioStation) {
+        viewModelScope.launch {
+            repository.toggleRadioStationFavorite(station)
+        }
+    }
+
+    fun deleteRadioStation(stationId: String) {
+        viewModelScope.launch {
+            repository.deleteRadioStation(stationId)
+            _statusMessage.value = "Emisora quitada de Radio"
+        }
+    }
+
+    fun refreshFmDiagnostics() = fmRadioController.refreshDiagnostics()
+    fun toggleFmPower() = fmRadioController.togglePower()
+    fun tuneFmFrequency(freqKhz: Int) = fmRadioController.tuneFrequency(freqKhz)
+    fun stepFmFrequency(up: Boolean) = fmRadioController.stepFrequency(up)
+    fun toggleFmScan(up: Boolean = true) = fmRadioController.toggleScan(up)
+    fun toggleFmMute() = fmRadioController.toggleMute()
+    fun setFmBandRegion(region: FmBandRegion) = fmRadioController.setBandRegion(region)
+    fun saveCurrentFmAsFavorite(customName: String? = null) = fmRadioController.saveCurrentAsFavorite(customName)
+    fun clearFmStatusMessage() = fmRadioController.clearStatusMessage()
 
     // --- Downloads ---
     fun cancelDownload(id: String) = repository.cancelDownload(id)
@@ -487,92 +625,135 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun getDownloadsStorageBytes(): Long = repository.getDownloadsStorageBytes()
 
-    // --- Equalizer ---
+    // --- Equalizer (10 bandas DSP) ---
     fun setEqualizerEnabled(enabled: Boolean) {
+        val current = preferences.value
+        val activeGains = resolveActiveBandGains(current)
+        val updated = current.copy(
+            equalizerEnabled = enabled,
+            equalizerBandLevelsDb = activeGains
+        )
+        audioEffects.applyPreferences(updated)
         viewModelScope.launch {
-            val current = preferences.value
             preferencesRepo.setEqualizerConfig(
                 enabled = enabled,
-                presetIndex = current.equalizerPresetIndex,
-                bandLevels = current.equalizerBandLevels,
-                bassBoost = current.bassBoostStrength,
-                virtualizer = current.virtualizerStrength,
-                loudness = current.loudnessEnabled
+                presetId = updated.equalizerPresetId,
+                bandLevelsDb = activeGains,
+                customBandLevelsDb = updated.customEqualizerBandLevelsDb,
+                hasCustomSaved = updated.hasCustomEqualizerSaved
             )
         }
     }
 
-    fun selectEqualizerPreset(index: Int) {
-        audioEffects.selectPreset(index)
+    fun selectEqualizerPreset(presetId: String) {
+        val current = preferences.value
+        val preset = EqualizerPresets.findById(presetId) ?: return
+        val newGains = if (presetId == EqualizerPresets.PRESET_CUSTOM) {
+            if (current.hasCustomEqualizerSaved) {
+                EqualizerPresets.normalizeGains(current.customEqualizerBandLevelsDb)
+            } else {
+                resolveActiveBandGains(current)
+            }
+        } else {
+            preset.gainsDb
+        }
+        val updated = current.copy(
+            equalizerEnabled = true,
+            equalizerPresetId = presetId,
+            equalizerBandLevelsDb = newGains
+        )
+        audioEffects.applyPreferences(updated)
         viewModelScope.launch {
-            val current = preferences.value
-            val bands = audioEffects.state.value.bands.map { it.levelMb }
             preferencesRepo.setEqualizerConfig(
                 enabled = true,
-                presetIndex = index,
-                bandLevels = bands,
-                bassBoost = current.bassBoostStrength,
-                virtualizer = current.virtualizerStrength,
-                loudness = current.loudnessEnabled
+                presetId = presetId,
+                bandLevelsDb = newGains,
+                customBandLevelsDb = updated.customEqualizerBandLevelsDb,
+                hasCustomSaved = updated.hasCustomEqualizerSaved
             )
         }
     }
 
-    fun setEqualizerBand(bandIndex: Int, levelMb: Int) {
-        audioEffects.setBandLevel(bandIndex, levelMb)
+    fun setEqualizerBandDb(bandIndex: Int, gainDb: Float) {
+        if (bandIndex !in 0 until EqualizerPresets.BAND_COUNT) return
+        val current = preferences.value
+        val baseGains = resolveActiveBandGains(current).toMutableList()
+        baseGains[bandIndex] = gainDb.coerceIn(EqualizerPresets.MIN_GAIN_DB, EqualizerPresets.MAX_GAIN_DB)
+        val normalized = EqualizerPresets.normalizeGains(baseGains)
+
+        val updated = current.copy(
+            equalizerEnabled = true,
+            equalizerPresetId = EqualizerPresets.PRESET_CUSTOM,
+            equalizerBandLevelsDb = normalized
+        )
+        audioEffects.applyPreferences(updated)
         viewModelScope.launch {
-            val current = preferences.value
-            val bands = audioEffects.state.value.bands.map { it.levelMb }
             preferencesRepo.setEqualizerConfig(
                 enabled = true,
-                presetIndex = -1,
-                bandLevels = bands,
-                bassBoost = current.bassBoostStrength,
-                virtualizer = current.virtualizerStrength,
-                loudness = current.loudnessEnabled
+                presetId = EqualizerPresets.PRESET_CUSTOM,
+                bandLevelsDb = normalized,
+                customBandLevelsDb = updated.customEqualizerBandLevelsDb,
+                hasCustomSaved = updated.hasCustomEqualizerSaved
             )
         }
     }
 
-    fun setBassBoost(strength: Int) {
+    fun saveCustomEqualizerPreset() {
+        val current = preferences.value
+        val activeGains = resolveActiveBandGains(current)
+        val updated = current.copy(
+            equalizerEnabled = true,
+            equalizerPresetId = EqualizerPresets.PRESET_CUSTOM,
+            equalizerBandLevelsDb = activeGains,
+            customEqualizerBandLevelsDb = activeGains,
+            hasCustomEqualizerSaved = true
+        )
+        audioEffects.applyPreferences(updated)
         viewModelScope.launch {
-            val current = preferences.value
             preferencesRepo.setEqualizerConfig(
-                enabled = current.equalizerEnabled,
-                presetIndex = current.equalizerPresetIndex,
-                bandLevels = current.equalizerBandLevels,
-                bassBoost = strength,
-                virtualizer = current.virtualizerStrength,
-                loudness = current.loudnessEnabled
+                enabled = true,
+                presetId = EqualizerPresets.PRESET_CUSTOM,
+                bandLevelsDb = activeGains,
+                customBandLevelsDb = activeGains,
+                hasCustomSaved = true
             )
+            _statusMessage.value = "Configuración personalizada del ecualizador guardada"
         }
     }
 
-    fun setVirtualizer(strength: Int) {
+    fun resetEqualizer() {
+        val current = preferences.value
+        val flat = EqualizerPresets.FLAT_GAINS_DB
+        val updated = current.copy(
+            equalizerPresetId = EqualizerPresets.PRESET_NORMAL,
+            equalizerBandLevelsDb = flat
+        )
+        audioEffects.applyPreferences(updated)
         viewModelScope.launch {
-            val current = preferences.value
             preferencesRepo.setEqualizerConfig(
                 enabled = current.equalizerEnabled,
-                presetIndex = current.equalizerPresetIndex,
-                bandLevels = current.equalizerBandLevels,
-                bassBoost = current.bassBoostStrength,
-                virtualizer = strength,
-                loudness = current.loudnessEnabled
+                presetId = EqualizerPresets.PRESET_NORMAL,
+                bandLevelsDb = flat,
+                customBandLevelsDb = current.customEqualizerBandLevelsDb,
+                hasCustomSaved = current.hasCustomEqualizerSaved
             )
+            _statusMessage.value = "Ecualizador restablecido a Normal (0 dB)"
         }
     }
 
-    fun setLoudnessEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            val current = preferences.value
-            preferencesRepo.setEqualizerConfig(
-                enabled = current.equalizerEnabled,
-                presetIndex = current.equalizerPresetIndex,
-                bandLevels = current.equalizerBandLevels,
-                bassBoost = current.bassBoostStrength,
-                virtualizer = current.virtualizerStrength,
-                loudness = enabled
-            )
+    private fun resolveActiveBandGains(prefs: UserPreferences): List<Float> {
+        val preset = EqualizerPresets.findById(prefs.equalizerPresetId)
+        return when {
+            prefs.equalizerPresetId == EqualizerPresets.PRESET_CUSTOM ->
+                EqualizerPresets.normalizeGains(
+                    if (prefs.equalizerBandLevelsDb.size == EqualizerPresets.BAND_COUNT) {
+                        prefs.equalizerBandLevelsDb
+                    } else {
+                        prefs.customEqualizerBandLevelsDb
+                    }
+                )
+            preset != null -> preset.gainsDb
+            else -> EqualizerPresets.normalizeGains(prefs.equalizerBandLevelsDb)
         }
     }
 

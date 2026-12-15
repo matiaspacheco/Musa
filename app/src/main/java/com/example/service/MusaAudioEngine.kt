@@ -1,259 +1,541 @@
 package com.example.service
 
-import android.media.audiofx.BassBoost
-import android.media.audiofx.Equalizer
-import android.media.audiofx.LoudnessEnhancer
-import android.media.audiofx.Virtualizer
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import com.example.core.config.AppConfig
 import com.example.core.prefs.UserPreferences
 import com.example.data.model.EqualizerBandUi
+import com.example.data.model.EqualizerPresets
 import com.example.data.model.EqualizerUiState
+import com.example.data.model.Track
+import com.example.data.model.TrackSourceType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.log10
 import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 /**
- * Analizador de espectro PCM en tiempo real sin necesidad de permiso de micrófono.
+ * Procesador DSP real de 10 bandas (Biquad Peaking EQ en doble precisión sobre PCM 16-bit)
+ * integrado directamente en el pipeline de audio de ExoPlayer (`DefaultAudioSink`).
+ *
+ * Ventajas frente a android.media.audiofx.Equalizer:
+ * - Garantiza exactamente 10 bandas (31 Hz a 16 kHz) consistentes en todos los dispositivos Android.
+ * - Transiciones suaves (gain ramping) sin clics ni saltos bruscos al cambiar presets o sliders.
+ * - Evita conflictos con efectos DSP del sistema o del fabricante.
+ * - Funciona de forma consistente tanto en archivos locales como en streams compatibles decodificados a PCM.
  */
 @OptIn(UnstableApi::class)
-class MusaSpectrumBufferSink : TeeAudioProcessor.AudioBufferSink {
+class MusaEqualizerAudioProcessor : BaseAudioProcessor() {
 
-    private val _spectrumBars = MutableStateFlow(List(AppConfig.VISUALIZER_BAR_COUNT) { 0.14f })
-    val spectrumBars: StateFlow<List<Float>> = _spectrumBars.asStateFlow()
+    private data class TargetSnapshot(
+        val enabled: Boolean,
+        val gainsDb: FloatArray
+    )
 
-    private var sampleRateHz: Int = 44100
-    private var channelCount: Int = 2
-    private var lastEmitMs: Long = 0L
-    private val smoothed = FloatArray(AppConfig.VISUALIZER_BAR_COUNT) { 0.14f }
+    private class BiquadBandState(maxChannels: Int) {
+        var b0 = 1.0
+        var b1 = 0.0
+        var b2 = 0.0
+        var a1 = 0.0
+        var a2 = 0.0
+        var z1 = DoubleArray(maxChannels)
+        var z2 = DoubleArray(maxChannels)
 
-    override fun flush(sampleRateHz: Int, channelCount: Int, encoding: @C.PcmEncoding Int) {
-        this.sampleRateHz = sampleRateHz.coerceAtLeast(8000)
-        this.channelCount = channelCount.coerceAtLeast(1)
-    }
-
-    override fun handleBuffer(buffer: ByteBuffer) {
-        val now = System.currentTimeMillis()
-        if (now - lastEmitMs < 40L) return
-        lastEmitMs = now
-
-        val dup = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
-        val totalShorts = dup.remaining() / 2
-        if (totalShorts < AppConfig.VISUALIZER_BAR_COUNT * channelCount) return
-
-        val step = maxOf(1, totalShorts / 256)
-        val samples = FloatArray(256)
-        var count = 0
-        var idx = 0
-        while (idx < totalShorts && count < samples.size) {
-            val bytePos = dup.position() + idx * 2
-            if (bytePos + 1 >= dup.limit()) break
-            val sample = dup.getShort(bytePos) / 32768f
-            samples[count++] = sample
-            idx += step
-        }
-        if (count < AppConfig.VISUALIZER_BAR_COUNT) return
-
-        val barCount = AppConfig.VISUALIZER_BAR_COUNT
-        val bandSize = maxOf(1, count / barCount)
-        val output = List(barCount) { band ->
-            val start = band * bandSize
-            val end = min(count, start + bandSize)
-            var sumSq = 0f
-            var diffSum = 0f
-            var prev = samples[start]
-            for (i in start until end) {
-                val v = samples[i]
-                sumSq += v * v
-                diffSum += abs(v - prev)
-                prev = v
+        fun ensureChannels(channels: Int) {
+            if (z1.size != channels) {
+                z1 = DoubleArray(channels)
+                z2 = DoubleArray(channels)
             }
-            val n = (end - start).coerceAtLeast(1)
-            val rms = sqrt(sumSq / n)
-            val hfAccent = (diffSum / n) * (0.4f + band * 0.12f)
-            val centerBoost = 1.0f - (abs(band - barCount / 2f) / (barCount / 2f)) * 0.25f
-            val target = ((rms * 2.9f + hfAccent * 0.85f) * centerBoost + 0.12f).coerceIn(0.12f, 1.0f)
-            smoothed[band] = smoothed[band] * 0.45f + target * 0.55f
-            smoothed[band]
         }
-        _spectrumBars.value = output
+
+        fun resetState() {
+            z1.fill(0.0)
+            z2.fill(0.0)
+        }
+
+        fun updatePeaking(centerFreqHz: Double, sampleRateHz: Double, gainDb: Double) {
+            if (abs(gainDb) < 0.01) {
+                b0 = 1.0
+                b1 = 0.0
+                b2 = 0.0
+                a1 = 0.0
+                a2 = 0.0
+                return
+            }
+            val safeFreq = min(centerFreqHz, sampleRateHz * 0.45).coerceAtLeast(20.0)
+            val q = 1.4142135623730951 // Ancho de banda de ~1 octava entre centros 31..16000 Hz
+            val a = 10.0.pow(gainDb / 40.0)
+            val w0 = 2.0 * PI * safeFreq / sampleRateHz
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * q)
+
+            val rawB0 = 1.0 + alpha * a
+            val rawB1 = -2.0 * cosW0
+            val rawB2 = 1.0 - alpha * a
+            val rawA0 = 1.0 + alpha / a
+            val rawA1 = -2.0 * cosW0
+            val rawA2 = 1.0 - alpha / a
+
+            val invA0 = 1.0 / rawA0
+            b0 = rawB0 * invA0
+            b1 = rawB1 * invA0
+            b2 = rawB2 * invA0
+            a1 = rawA1 * invA0
+            a2 = rawA2 * invA0
+        }
     }
 
-    fun resetIdle() {
-        for (i in smoothed.indices) {
-            smoothed[i] = 0.14f
+    @Volatile
+    private var targetSnapshot = TargetSnapshot(
+        enabled = false,
+        gainsDb = FloatArray(EqualizerPresets.BAND_COUNT)
+    )
+
+    @Volatile
+    var isPcmFlowActive: Boolean = false
+        private set
+
+    @Volatile
+    var configuredSampleRateHz: Int = 44100
+        private set
+
+    private var channelCount: Int = 2
+    private var sampleRateHz: Int = 44100
+
+    private val currentGainsDb = FloatArray(EqualizerPresets.BAND_COUNT)
+    private val lastCoeffGainsDb = FloatArray(EqualizerPresets.BAND_COUNT) { Float.NaN }
+    private val bandFilters = Array(EqualizerPresets.BAND_COUNT) { BiquadBandState(2) }
+    private var wasBypassed = true
+
+    fun updateSettings(enabled: Boolean, gainsDb: List<Float>) {
+        val next = FloatArray(EqualizerPresets.BAND_COUNT) { idx ->
+            (gainsDb.getOrNull(idx) ?: 0f).coerceIn(
+                EqualizerPresets.MIN_GAIN_DB,
+                EqualizerPresets.MAX_GAIN_DB
+            )
         }
-        _spectrumBars.value = List(AppConfig.VISUALIZER_BAR_COUNT) { 0.14f }
+        targetSnapshot = TargetSnapshot(enabled = enabled, gainsDb = next)
+    }
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+            throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+        }
+        sampleRateHz = inputAudioFormat.sampleRate.coerceAtLeast(8000)
+        channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
+        configuredSampleRateHz = sampleRateHz
+        bandFilters.forEach {
+            it.ensureChannels(channelCount)
+            it.resetState()
+        }
+        lastCoeffGainsDb.fill(Float.NaN)
+        return inputAudioFormat
+    }
+
+    override fun isActive(): Boolean {
+        // Mantener activo cuando el formato PCM 16-bit está configurado permite activar/desactivar
+        // el ecualizador al vuelo sin reinicializar AudioTrack ni cortar la reproducción.
+        return inputAudioFormat != AudioProcessor.AudioFormat.NOT_SET
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining == 0) return
+
+        isPcmFlowActive = true
+        val snapshot = targetSnapshot
+        val targetGains = snapshot.gainsDb
+        val enabled = snapshot.enabled
+
+        val outputBuffer = replaceOutputBuffer(remaining)
+        inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+        outputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+
+        val allTargetZero = !enabled || targetGains.all { abs(it) < 0.01f }
+        val allCurrentZero = currentGainsDb.all { abs(it) < 0.01f }
+
+        if (allTargetZero && allCurrentZero) {
+            if (!wasBypassed) {
+                bandFilters.forEach { it.resetState() }
+                wasBypassed = true
+            }
+            outputBuffer.put(inputBuffer)
+            outputBuffer.flip()
+            return
+        }
+
+        wasBypassed = false
+        val bytesPerFrame = 2 * channelCount
+        val totalFrames = remaining / bytesPerFrame
+        var framesRemaining = totalFrames
+        val blockFrames = 64
+
+        while (framesRemaining > 0) {
+            val chunk = min(framesRemaining, blockFrames)
+            rampGainsAndUpdateCoeffs(enabled, targetGains)
+
+            for (f in 0 until chunk) {
+                for (ch in 0 until channelCount) {
+                    var x = inputBuffer.getShort().toDouble() / 32768.0
+                    for (b in 0 until EqualizerPresets.BAND_COUNT) {
+                        if (abs(currentGainsDb[b]) < 0.01f) continue
+                        val bf = bandFilters[b]
+                        val y = bf.b0 * x + bf.z1[ch]
+                        bf.z1[ch] = bf.b1 * x - bf.a1 * y + bf.z2[ch]
+                        bf.z2[ch] = bf.b2 * x - bf.a2 * y
+                        x = y
+                    }
+                    // Protección suave contra saturación digital sin alterar señales dentro de rango lineal
+                    val limited = when {
+                        x > 0.92 -> 0.92 + 0.08 * tanh((x - 0.92) / 0.08)
+                        x < -0.92 -> -0.92 + 0.08 * tanh((x + 0.92) / 0.08)
+                        else -> x
+                    }
+                    val outSample = (limited * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort()
+                    outputBuffer.putShort(outSample)
+                }
+            }
+            framesRemaining -= chunk
+        }
+
+        // Copiar bytes residuales si los hubiera
+        while (inputBuffer.hasRemaining()) {
+            outputBuffer.put(inputBuffer.get())
+        }
+        outputBuffer.flip()
+    }
+
+    private fun rampGainsAndUpdateCoeffs(enabled: Boolean, targetGains: FloatArray) {
+        val sr = sampleRateHz.toDouble()
+        for (b in 0 until EqualizerPresets.BAND_COUNT) {
+            val target = if (enabled) targetGains[b] else 0f
+            val diff = target - currentGainsDb[b]
+            if (abs(diff) <= 0.45f) {
+                currentGainsDb[b] = target
+            } else {
+                currentGainsDb[b] += diff.coerceIn(-0.45f, 0.45f)
+            }
+
+            if (lastCoeffGainsDb[b].isNaN() || abs(currentGainsDb[b] - lastCoeffGainsDb[b]) > 0.015f) {
+                lastCoeffGainsDb[b] = currentGainsDb[b]
+                bandFilters[b].updatePeaking(
+                    centerFreqHz = EqualizerPresets.CENTER_FREQUENCIES_HZ[b].toDouble(),
+                    sampleRateHz = sr,
+                    gainDb = currentGainsDb[b].toDouble()
+                )
+            }
+        }
+    }
+
+    override fun onFlush() {
+        bandFilters.forEach { it.resetState() }
+        lastCoeffGainsDb.fill(Float.NaN)
+    }
+
+    override fun onReset() {
+        isPcmFlowActive = false
+        wasBypassed = true
+        currentGainsDb.fill(0f)
+        lastCoeffGainsDb.fill(Float.NaN)
+        bandFilters.forEach { it.resetState() }
     }
 }
 
 /**
- * Gestor real de Equalizer, BassBoost, Virtualizer y LoudnessEnhancer conectado a ExoPlayer.
+ * Analizador real de espectro PCM por FFT (Cooley-Tukey Radix-2 con ventana Hann)
+ * sobre las muestras procesadas después del ecualizador. Sin permiso de micrófono.
  */
-class MusaAudioEffectsManager {
-    private var equalizer: Equalizer? = null
-    private var bassBoost: BassBoost? = null
-    private var virtualizer: Virtualizer? = null
-    private var loudnessEnhancer: LoudnessEnhancer? = null
-    private var currentSessionId: Int = 0
+@OptIn(UnstableApi::class)
+class MusaSpectrumBufferSink : TeeAudioProcessor.AudioBufferSink {
 
+    companion object {
+        private const val FFT_SIZE = 1024
+        private const val IDLE_EQ_LEVEL = 0.08f
+        private const val IDLE_VIS_LEVEL = 0.14f
+    }
+
+    private val _spectrumBars = MutableStateFlow(List(AppConfig.VISUALIZER_BAR_COUNT) { IDLE_VIS_LEVEL })
+    val spectrumBars: StateFlow<List<Float>> = _spectrumBars.asStateFlow()
+
+    private val _equalizerSpectrumBars = MutableStateFlow(List(EqualizerPresets.BAND_COUNT) { IDLE_EQ_LEVEL })
+    val equalizerSpectrumBars: StateFlow<List<Float>> = _equalizerSpectrumBars.asStateFlow()
+
+    private val _isPcmActive = MutableStateFlow(false)
+    val isPcmActive: StateFlow<Boolean> = _isPcmActive.asStateFlow()
+
+    private var sampleRateHz: Int = 44100
+    private var channelCount: Int = 2
+    private var lastEmitMs: Long = 0L
+
+    private val monoRing = FloatArray(FFT_SIZE)
+    private var ringWritePos = 0
+    private var ringFilled = 0
+
+    private val fftReal = DoubleArray(FFT_SIZE)
+    private val fftImag = DoubleArray(FFT_SIZE)
+    private val hannWindow = DoubleArray(FFT_SIZE) { i ->
+        0.5 * (1.0 - cos(2.0 * PI * i / (FFT_SIZE - 1)))
+    }
+    private val smoothed10 = FloatArray(EqualizerPresets.BAND_COUNT) { IDLE_EQ_LEVEL }
+
+    override fun flush(sampleRateHz: Int, channelCount: Int, encoding: @C.PcmEncoding Int) {
+        this.sampleRateHz = sampleRateHz.coerceAtLeast(8000)
+        this.channelCount = channelCount.coerceAtLeast(1)
+        ringWritePos = 0
+        ringFilled = 0
+    }
+
+    override fun handleBuffer(buffer: ByteBuffer) {
+        val dup = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        val bytesPerFrame = 2 * channelCount
+        val frameCount = dup.remaining() / bytesPerFrame
+        if (frameCount <= 0) return
+
+        val basePos = dup.position()
+        for (f in 0 until frameCount) {
+            var monoSum = 0f
+            val frameOffset = basePos + f * bytesPerFrame
+            for (ch in 0 until channelCount) {
+                monoSum += dup.getShort(frameOffset + ch * 2) / 32768f
+            }
+            monoRing[ringWritePos] = monoSum / channelCount
+            ringWritePos = (ringWritePos + 1) % FFT_SIZE
+            if (ringFilled < FFT_SIZE) ringFilled++
+        }
+
+        val now = System.currentTimeMillis()
+        if (now - lastEmitMs < 40L) return
+        lastEmitMs = now
+
+        _isPcmActive.value = true
+
+        // Construir bloque ordenado cronológicamente con ventana Hann
+        val available = ringFilled
+        val oldestStart = if (available < FFT_SIZE) 0 else ringWritePos
+        for (i in 0 until FFT_SIZE) {
+            val sample = if (i < available) {
+                monoRing[(oldestStart + i) % FFT_SIZE].toDouble()
+            } else {
+                0.0
+            }
+            fftReal[i] = sample * hannWindow[i]
+            fftImag[i] = 0.0
+        }
+
+        computeRadix2Fft(fftReal, fftImag)
+
+        val nyquistBins = FFT_SIZE / 2
+        val binHz = sampleRateHz.toDouble() / FFT_SIZE
+        val scale = FFT_SIZE * 0.25
+
+        val eqBars = List(EqualizerPresets.BAND_COUNT) { bandIdx ->
+            val center = EqualizerPresets.CENTER_FREQUENCIES_HZ[bandIdx].toDouble()
+            val lowFreq = center / sqrt(2.0)
+            val highFreq = center * sqrt(2.0)
+            var binLow = (lowFreq / binHz).toInt().coerceIn(1, nyquistBins - 1)
+            var binHigh = (highFreq / binHz).toInt().coerceIn(1, nyquistBins - 1)
+            if (binHigh < binLow) {
+                val nearest = (center / binHz).roundToInt().coerceIn(1, nyquistBins - 1)
+                binLow = nearest
+                binHigh = nearest
+            }
+
+            var peakMag = 0.0
+            var energySum = 0.0
+            var count = 0
+            for (k in binLow..binHigh) {
+                val mag = hypot(fftReal[k], fftImag[k]) / scale
+                if (mag > peakMag) peakMag = mag
+                energySum += mag * mag
+                count++
+            }
+            val rmsMag = sqrt(energySum / count.coerceAtLeast(1))
+            val combined = peakMag * 0.65 + rmsMag * 0.35
+            val normalized = (log10(1.0 + combined * 20.0) / log10(21.0)).toFloat()
+            val target = (IDLE_EQ_LEVEL + normalized * 0.92f).coerceIn(IDLE_EQ_LEVEL, 1.0f)
+            smoothed10[bandIdx] = smoothed10[bandIdx] * 0.38f + target * 0.62f
+            smoothed10[bandIdx]
+        }
+
+        _equalizerSpectrumBars.value = eqBars
+
+        // Proyección simétrica de 9 barras para el visualizador del reproductor principal
+        val visCount = AppConfig.VISUALIZER_BAR_COUNT
+        val visBars = List(visCount) { idx ->
+            val srcIdx = ((idx.toFloat() / (visCount - 1).coerceAtLeast(1)) * (eqBars.size - 1))
+                .roundToInt()
+                .coerceIn(0, eqBars.lastIndex)
+            val level = eqBars[srcIdx]
+            (IDLE_VIS_LEVEL + (level - IDLE_EQ_LEVEL) * 0.92f).coerceIn(IDLE_VIS_LEVEL, 1.0f)
+        }
+        _spectrumBars.value = visBars
+    }
+
+    fun resetIdle() {
+        _isPcmActive.value = false
+        for (i in smoothed10.indices) {
+            smoothed10[i] = IDLE_EQ_LEVEL
+        }
+        _equalizerSpectrumBars.value = List(EqualizerPresets.BAND_COUNT) { IDLE_EQ_LEVEL }
+        _spectrumBars.value = List(AppConfig.VISUALIZER_BAR_COUNT) { IDLE_VIS_LEVEL }
+    }
+
+    private fun computeRadix2Fft(real: DoubleArray, imag: DoubleArray) {
+        val n = real.size
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while ((j and bit) != 0) {
+                j = j xor bit
+                bit = bit shr 1
+            }
+            j = j xor bit
+            if (i < j) {
+                val tr = real[i]
+                real[i] = real[j]
+                real[j] = tr
+                val ti = imag[i]
+                imag[i] = imag[j]
+                imag[j] = ti
+            }
+        }
+
+        var len = 2
+        while (len <= n) {
+            val half = len / 2
+            val angle = -2.0 * PI / len
+            val wLenR = cos(angle)
+            val wLenI = sin(angle)
+            var i = 0
+            while (i < n) {
+                var wR = 1.0
+                var wI = 0.0
+                for (k in 0 until half) {
+                    val evenIdx = i + k
+                    val oddIdx = evenIdx + half
+                    val uR = real[evenIdx]
+                    val uI = imag[evenIdx]
+                    val vR = real[oddIdx] * wR - imag[oddIdx] * wI
+                    val vI = real[oddIdx] * wI + imag[oddIdx] * wR
+                    real[evenIdx] = uR + vR
+                    imag[evenIdx] = uI + vI
+                    real[oddIdx] = uR - vR
+                    imag[oddIdx] = uI - vI
+
+                    val nextWR = wR * wLenR - wI * wLenI
+                    wI = wR * wLenI + wI * wLenR
+                    wR = nextWR
+                }
+                i += len
+            }
+            len = len shl 1
+        }
+    }
+}
+
+/**
+ * Coordinador central del ecualizador DSP de 10 bandas conectado a MusaEqualizerAudioProcessor.
+ */
+@OptIn(UnstableApi::class)
+class MusaAudioEffectsManager(
+    private val equalizerProcessor: MusaEqualizerAudioProcessor,
+    private val spectrumSink: MusaSpectrumBufferSink
+) {
     private val _state = MutableStateFlow(EqualizerUiState())
     val state: StateFlow<EqualizerUiState> = _state.asStateFlow()
 
-    fun attachToSession(audioSessionId: Int, prefs: UserPreferences) {
-        if (audioSessionId <= 0 || audioSessionId == currentSessionId) {
-            applyPreferences(prefs)
-            return
-        }
-        release()
-        currentSessionId = audioSessionId
-
-        equalizer = runCatching {
-            Equalizer(0, audioSessionId)
-        }.getOrNull()
-
-        bassBoost = runCatching {
-            BassBoost(0, audioSessionId)
-        }.getOrNull()
-
-        virtualizer = runCatching {
-            Virtualizer(0, audioSessionId)
-        }.getOrNull()
-
-        loudnessEnhancer = runCatching {
-            LoudnessEnhancer(audioSessionId)
-        }.getOrNull()
-
-        applyPreferences(prefs)
-        publishState()
-    }
+    private var lastPrefs: UserPreferences = UserPreferences()
+    private var currentTrack: Track? = null
+    private var isPlayingNow: Boolean = false
+    private var hasPlaybackError: Boolean = false
 
     fun applyPreferences(prefs: UserPreferences) {
-        equalizer?.let { eq ->
-            runCatching {
-                eq.enabled = prefs.equalizerEnabled
-                val bands = eq.numberOfBands.toInt()
-                val range = eq.bandLevelRange
-                if (prefs.equalizerPresetIndex in 0 until eq.numberOfPresets.toInt()) {
-                    eq.usePreset(prefs.equalizerPresetIndex.toShort())
-                } else if (prefs.equalizerBandLevels.size == bands) {
-                    for (b in 0 until bands) {
-                        val level = prefs.equalizerBandLevels[b].coerceIn(range[0].toInt(), range[1].toInt())
-                        eq.setBandLevel(b.toShort(), level.toShort())
+        lastPrefs = prefs
+        val gains = resolveEffectiveGains(prefs)
+        equalizerProcessor.updateSettings(
+            enabled = prefs.equalizerEnabled,
+            gainsDb = gains
+        )
+        publishState()
+    }
+
+    fun updatePlaybackStatus(track: Track?, isPlaying: Boolean, hasError: Boolean) {
+        currentTrack = track
+        isPlayingNow = isPlaying
+        hasPlaybackError = hasError
+        publishState()
+    }
+
+    private fun resolveEffectiveGains(prefs: UserPreferences): List<Float> {
+        val preset = EqualizerPresets.findById(prefs.equalizerPresetId)
+        return when {
+            prefs.equalizerPresetId == EqualizerPresets.PRESET_CUSTOM ->
+                EqualizerPresets.normalizeGains(
+                    if (prefs.equalizerBandLevelsDb.size == EqualizerPresets.BAND_COUNT) {
+                        prefs.equalizerBandLevelsDb
+                    } else {
+                        prefs.customEqualizerBandLevelsDb
                     }
-                }
-            }
+                )
+            preset != null -> preset.gainsDb
+            else -> EqualizerPresets.normalizeGains(prefs.equalizerBandLevelsDb)
         }
-        bassBoost?.let { bb ->
-            runCatching {
-                bb.enabled = prefs.equalizerEnabled && prefs.bassBoostStrength > 0
-                if (bb.strengthSupported) {
-                    bb.setStrength(prefs.bassBoostStrength.coerceIn(0, 1000).toShort())
-                }
-            }
-        }
-        virtualizer?.let { virt ->
-            runCatching {
-                virt.enabled = prefs.equalizerEnabled && prefs.virtualizerStrength > 0
-                if (virt.strengthSupported) {
-                    virt.setStrength(prefs.virtualizerStrength.coerceIn(0, 1000).toShort())
-                }
-            }
-        }
-        loudnessEnhancer?.let { le ->
-            runCatching {
-                le.enabled = prefs.loudnessEnabled
-                le.setTargetGain(if (prefs.loudnessEnabled) 600 else 0)
-            }
-        }
-        publishState()
-    }
-
-    fun setBandLevel(bandIndex: Int, levelMb: Int) {
-        equalizer?.let { eq ->
-            runCatching {
-                val range = eq.bandLevelRange
-                val clamped = levelMb.coerceIn(range[0].toInt(), range[1].toInt())
-                eq.setBandLevel(bandIndex.toShort(), clamped.toShort())
-            }
-        }
-        publishState()
-    }
-
-    fun selectPreset(presetIndex: Int) {
-        equalizer?.let { eq ->
-            runCatching {
-                if (presetIndex in 0 until eq.numberOfPresets.toInt()) {
-                    eq.usePreset(presetIndex.toShort())
-                }
-            }
-        }
-        publishState()
     }
 
     private fun publishState() {
-        val eq = equalizer
-        if (eq == null) {
-            _state.value = EqualizerUiState(
-                isSupported = false,
-                audioSessionId = currentSessionId
-            )
-            return
+        val gains = resolveEffectiveGains(lastPrefs)
+        val pcmActive = equalizerProcessor.isPcmFlowActive || spectrumSink.isPcmActive.value
+        val statusMsg = when {
+            hasPlaybackError ->
+                "No se detectó flujo PCM activo debido a un error en la fuente de audio."
+            isPlayingNow && !pcmActive && currentTrack?.sourceType == TrackSourceType.RADIO_LIVE ->
+                "Este stream online puede omitir búferes PCM locales o usar decodificación externa."
+            isPlayingNow && !pcmActive ->
+                "Esperando búfer PCM del motor de audio para aplicar DSP en vivo."
+            else -> null
         }
 
-        val bands = runCatching {
-            val count = eq.numberOfBands.toInt()
-            val range = eq.bandLevelRange
-            List(count) { idx ->
-                EqualizerBandUi(
-                    index = idx,
-                    centerFreqHz = eq.getCenterFreq(idx.toShort()) / 1000,
-                    levelMb = eq.getBandLevel(idx.toShort()).toInt(),
-                    minLevelMb = range[0].toInt(),
-                    maxLevelMb = range[1].toInt()
-                )
-            }
-        }.getOrDefault(emptyList())
-
-        val presets = runCatching {
-            List(eq.numberOfPresets.toInt()) { idx -> eq.getPresetName(idx.toShort()) }
-        }.getOrDefault(emptyList())
-
-        val currentPreset = runCatching { eq.currentPreset.toInt() }.getOrDefault(-1)
+        val bands = EqualizerPresets.CENTER_FREQUENCIES_HZ.mapIndexed { idx, freq ->
+            EqualizerBandUi(
+                index = idx,
+                centerFreqHz = freq,
+                label = EqualizerPresets.formatFreqLabel(freq),
+                shortLabel = EqualizerPresets.formatFreqShortLabel(freq),
+                gainDb = gains.getOrElse(idx) { 0f }
+            )
+        }
 
         _state.value = EqualizerUiState(
-            isSupported = bands.isNotEmpty(),
-            isEnabled = runCatching { eq.enabled }.getOrDefault(false),
-            audioSessionId = currentSessionId,
-            presets = presets,
-            selectedPresetIndex = currentPreset,
+            isSupported = true,
+            isEnabled = lastPrefs.equalizerEnabled,
+            selectedPresetId = lastPrefs.equalizerPresetId,
+            presets = EqualizerPresets.ALL,
             bands = bands,
-            bassBoostSupported = bassBoost?.strengthSupported == true,
-            bassBoostStrength = runCatching { bassBoost?.roundedStrength?.toInt() ?: 0 }.getOrDefault(0),
-            virtualizerSupported = virtualizer?.strengthSupported == true,
-            virtualizerStrength = runCatching { virtualizer?.roundedStrength?.toInt() ?: 0 }.getOrDefault(0),
-            loudnessSupported = loudnessEnhancer != null,
-            loudnessEnabled = runCatching { loudnessEnhancer?.enabled ?: false }.getOrDefault(false)
+            customSavedGainsDb = EqualizerPresets.normalizeGains(lastPrefs.customEqualizerBandLevelsDb),
+            hasCustomSaved = lastPrefs.hasCustomEqualizerSaved,
+            isPcmActive = pcmActive,
+            sampleRateHz = equalizerProcessor.configuredSampleRateHz,
+            dspStatusMessage = statusMsg
         )
     }
 
     fun release() {
-        runCatching { equalizer?.release() }
-        runCatching { bassBoost?.release() }
-        runCatching { virtualizer?.release() }
-        runCatching { loudnessEnhancer?.release() }
-        equalizer = null
-        bassBoost = null
-        virtualizer = null
-        loudnessEnhancer = null
-        currentSessionId = 0
+        equalizerProcessor.reset()
     }
 }

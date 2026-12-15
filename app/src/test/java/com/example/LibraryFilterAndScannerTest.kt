@@ -262,9 +262,10 @@ class LibraryFilterAndScannerTest {
         ).getOrThrow()
         assertEquals(4, defaultReport.activeLocalCount)
 
-        val afterDefault = db.musaDao().observeAllSongs().first()
-        val defaultIds = afterDefault.map { it.id }.toSet()
-        assertEquals(setOf("local_1", "local_2", "local_3", "local_4", "archive_test_1"), defaultIds)
+        val afterDefaultLocal = db.musaDao().observeLocalLibrarySongs().first()
+        val defaultLocalIds = afterDefaultLocal.map { it.id }.toSet()
+        assertEquals(setOf("local_1", "local_2", "local_3", "local_4"), defaultLocalIds)
+        assertEquals(setOf("archive_test_1"), db.musaDao().observeOnlineLibrarySongs().first().map { it.id }.toSet())
         // Add local_1 to playlist and confirm playlist survives later filter changes
         db.musaDao().insertPlaylistSong(PlaylistSongEntity(playlistId = playlistId, songId = "local_1", sortOrder = 0))
 
@@ -273,8 +274,9 @@ class LibraryFilterAndScannerTest {
             hasAudioPermission = true,
             filterConfig = LibraryFilterConfig(includeOgg = false, includeOpus = false)
         ).getOrThrow()
-        val afterNoOggOpus = db.musaDao().observeAllSongs().first().map { it.id }.toSet()
-        assertEquals(setOf("local_1", "local_4", "archive_test_1"), afterNoOggOpus)
+        val afterNoOggOpus = db.musaDao().observeLocalLibrarySongs().first().map { it.id }.toSet()
+        assertEquals(setOf("local_1", "local_4"), afterNoOggOpus)
+        assertEquals(setOf("archive_test_1"), db.musaDao().observeOnlineLibrarySongs().first().map { it.id }.toSet())
 
         // 3) Re-enable WhatsApp Audio (not Voice Notes!), Telegram, Recordings, Podcasts, custom allowed & custom excluded folder
         repo.scanLocalLibrary(
@@ -290,7 +292,7 @@ class LibraryFilterAndScannerTest {
                 customExcludedFolders = setOf("Download/")
             )
         ).getOrThrow()
-        val afterCustom = db.musaDao().observeAllSongs().first().map { it.id }.toSet()
+        val afterCustom = db.musaDao().observeLocalLibrarySongs().first().map { it.id }.toSet()
         assertTrue(afterCustom.contains("local_1"))  // Music/
         assertTrue(afterCustom.contains("local_6"))  // WhatsApp Audio allowed when excludeWhatsApp=false
         assertFalse(afterCustom.contains("local_7")) // PTT voice note still excluded!
@@ -299,7 +301,8 @@ class LibraryFilterAndScannerTest {
         assertTrue(afterCustom.contains("local_14")) // Podcasts allowed when includePodcasts=true
         assertTrue(afterCustom.contains("local_22")) // MiMusicaPersonal allowed manually
         assertFalse(afterCustom.contains("local_4")) // Download excluded by customExcludedFolders
-        assertTrue(afterCustom.contains("archive_test_1")) // Online song never deleted
+        assertFalse(afterCustom.contains("archive_test_1")) // Online song never enters LocalLibrary
+        assertEquals(setOf("archive_test_1"), db.musaDao().observeOnlineLibrarySongs().first().map { it.id }.toSet())
 
         // Playlist still exists with local_1 intact
         val playlists = db.musaDao().observePlaylists().first()

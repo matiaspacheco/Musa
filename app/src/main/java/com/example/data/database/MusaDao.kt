@@ -10,26 +10,34 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface MusaDao {
-    // --- Songs ---
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 ORDER BY title COLLATE NOCASE ASC")
+    // --- LocalLibrary (exclusively physical files on phone/SD card) ---
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND inLibrary = 1 AND sourceType = 'LOCAL' ORDER BY title COLLATE NOCASE ASC")
+    fun observeLocalLibrarySongs(): Flow<List<SongEntity>>
+
+    // --- OnlineLibrary (saved/cached online tracks, strictly separated from LocalLibrary and RadioLibrary) ---
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND inLibrary = 1 AND sourceType IN ('ARCHIVE_ORG', 'CUSTOM_STREAM') ORDER BY dateAdded DESC")
+    fun observeOnlineLibrarySongs(): Flow<List<SongEntity>>
+
+    // --- Available music songs across Local + Online + Downloads (excluding radios, used for playback metadata refresh & playlist picker) ---
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND sourceType != 'RADIO_LIVE' AND sourceType != 'FM_RADIO' ORDER BY title COLLATE NOCASE ASC")
     fun observeAllSongs(): Flow<List<SongEntity>>
 
     @Query("SELECT * FROM songs ORDER BY title COLLATE NOCASE ASC")
     fun observeAllSongsIncludingUnavailable(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND sourceType IN ('LOCAL', 'DOWNLOADED') ORDER BY title COLLATE NOCASE ASC")
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND ((sourceType = 'LOCAL' AND inLibrary = 1) OR sourceType = 'DOWNLOADED') ORDER BY title COLLATE NOCASE ASC")
     fun observeOfflineSongs(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND isFavorite = 1 ORDER BY title COLLATE NOCASE ASC")
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND isFavorite = 1 AND sourceType != 'RADIO_LIVE' AND sourceType != 'FM_RADIO' ORDER BY title COLLATE NOCASE ASC")
     fun observeFavorites(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND lastPlayedAt > 0 ORDER BY lastPlayedAt DESC LIMIT 40")
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND lastPlayedAt > 0 AND sourceType != 'RADIO_LIVE' AND sourceType != 'FM_RADIO' ORDER BY lastPlayedAt DESC LIMIT 40")
     fun observeRecentlyPlayed(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND playCount > 0 ORDER BY playCount DESC LIMIT 40")
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND playCount > 0 AND sourceType != 'RADIO_LIVE' AND sourceType != 'FM_RADIO' ORDER BY playCount DESC LIMIT 40")
     fun observeMostPlayed(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 ORDER BY dateAdded DESC LIMIT 40")
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND inLibrary = 1 AND sourceType != 'RADIO_LIVE' AND sourceType != 'FM_RADIO' ORDER BY dateAdded DESC LIMIT 40")
     fun observeRecentlyAdded(): Flow<List<SongEntity>>
 
     @Query("SELECT * FROM songs WHERE isAvailable = 1 AND isDownloaded = 1 ORDER BY dateAdded DESC")
@@ -37,6 +45,9 @@ interface MusaDao {
 
     @Query("SELECT * FROM songs WHERE id = :id LIMIT 1")
     suspend fun getSongById(id: String): SongEntity?
+
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND inLibrary = 1 AND sourceType = 'LOCAL'")
+    suspend fun getLocalLibrarySnapshot(): List<SongEntity>
 
     @Query("SELECT * FROM songs WHERE isAvailable = 1")
     suspend fun getAllSongsSnapshot(): List<SongEntity>
@@ -66,6 +77,9 @@ interface MusaDao {
     @Query("UPDATE songs SET isFavorite = :favorite WHERE id = :songId")
     suspend fun setFavorite(songId: String, favorite: Boolean)
 
+    @Query("UPDATE songs SET inLibrary = :inLibrary WHERE id = :songId")
+    suspend fun setInLibrary(songId: String, inLibrary: Boolean)
+
     @Query("UPDATE songs SET playCount = playCount + 1, lastPlayedAt = :playedAt WHERE id = :songId")
     suspend fun recordPlay(songId: String, playedAt: Long = System.currentTimeMillis())
 
@@ -92,16 +106,17 @@ interface MusaDao {
         for (item in activeSongs) {
             val existing = getSongById(item.id)
             if (existing == null) {
-                insertSongIgnore(item.copy(isAvailable = true))
+                insertSongIgnore(item.copy(isAvailable = true, inLibrary = true))
             } else {
-                // Preserve user metadata (favorite, playCount, lastPlayedAt, dateAdded) while refreshing file metadata
+                // Preserve user metadata (favorite, playCount, lastPlayedAt, dateAdded, inLibrary) while refreshing file metadata
                 updateSong(
                     item.copy(
                         isFavorite = existing.isFavorite,
                         playCount = existing.playCount,
                         lastPlayedAt = existing.lastPlayedAt,
                         dateAdded = existing.dateAdded,
-                        isAvailable = true
+                        isAvailable = true,
+                        inLibrary = existing.inLibrary
                     )
                 )
             }
@@ -125,6 +140,31 @@ interface MusaDao {
         deleteCompletedDownloadsBySongIds(distinctMissing)
         return distinctMissing.size
     }
+
+    // --- RadioLibrary (completely independent from LocalLibrary & OnlineLibrary) ---
+    @Query("SELECT * FROM radio_stations ORDER BY isFavorite DESC, lastPlayedAt DESC, name COLLATE NOCASE ASC")
+    fun observeAllRadioStations(): Flow<List<RadioStationEntity>>
+
+    @Query("SELECT * FROM radio_stations WHERE kind = :kind ORDER BY isFavorite DESC, frequencyKhz ASC, name COLLATE NOCASE ASC")
+    fun observeRadioStationsByKind(kind: String): Flow<List<RadioStationEntity>>
+
+    @Query("SELECT * FROM radio_stations WHERE id = :id LIMIT 1")
+    suspend fun getRadioStationById(id: String): RadioStationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRadioStation(station: RadioStationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertRadioStationIgnore(station: RadioStationEntity): Long
+
+    @Query("UPDATE radio_stations SET isFavorite = :favorite WHERE id = :stationId")
+    suspend fun setRadioFavorite(stationId: String, favorite: Boolean)
+
+    @Query("UPDATE radio_stations SET playCount = playCount + 1, lastPlayedAt = :playedAt WHERE id = :stationId")
+    suspend fun recordRadioPlay(stationId: String, playedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM radio_stations WHERE id = :stationId")
+    suspend fun deleteRadioStationById(stationId: String)
 
     // --- Playlists ---
     @Query("SELECT * FROM playlists ORDER BY updatedAt DESC")

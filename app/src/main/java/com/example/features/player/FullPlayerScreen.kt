@@ -92,6 +92,7 @@ fun FullPlayerScreen(
     onSeekFraction: (Float) -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeatMode: () -> Unit,
+    onOpenEqualizer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onCollapse)
@@ -198,8 +199,13 @@ fun FullPlayerScreen(
 
                 // Botón opciones (...) arriba a la derecha
                 IconButton(
-                    onClick = { if (track != null) onOpenTrackOptions(track) },
-                    enabled = track != null,
+                    onClick = {
+                        if (track != null) {
+                            onOpenTrackOptions(track)
+                        } else {
+                            onOpenEqualizer()
+                        }
+                    },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .windowInsetsPadding(

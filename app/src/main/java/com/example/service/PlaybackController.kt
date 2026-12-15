@@ -25,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -34,7 +35,8 @@ class PlaybackController(
     private val context: Context,
     private val repository: MusaRepository,
     private val preferencesRepository: UserPreferencesRepository,
-    private val spectrumSink: MusaSpectrumBufferSink
+    private val spectrumSink: MusaSpectrumBufferSink,
+    private val audioEffectsManager: MusaAudioEffectsManager
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -48,12 +50,25 @@ class PlaybackController(
 
     init {
         scope.launch {
-            spectrumSink.spectrumBars.collect { bars ->
+            combine(
+                spectrumSink.spectrumBars,
+                spectrumSink.equalizerSpectrumBars,
+                spectrumSink.isPcmActive
+            ) { visBars, eqBars, pcmActive ->
+                Triple(visBars, eqBars, pcmActive)
+            }.collect { (visBars, eqBars, pcmActive) ->
                 _playbackState.update { state ->
                     state.copy(
-                        spectrumBars = if (state.isPlaying) bars else List(bars.size) { 0.14f }
+                        spectrumBars = if (state.isPlaying) visBars else List(visBars.size) { 0.14f },
+                        equalizerSpectrumBars = if (state.isPlaying) eqBars else List(eqBars.size) { 0.08f },
+                        isPcmActive = pcmActive && state.isPlaying
                     )
                 }
+                audioEffectsManager.updatePlaybackStatus(
+                    track = _playbackState.value.currentTrack,
+                    isPlaying = _playbackState.value.isPlaying,
+                    hasError = _playbackState.value.errorMessage != null
+                )
             }
         }
     }
@@ -240,11 +255,20 @@ class PlaybackController(
             scope.launch { repository.scanLocalLibrary() }
             return
         }
+        if (track.sourceType == com.example.data.model.TrackSourceType.RADIO_LIVE ||
+            track.sourceType == com.example.data.model.TrackSourceType.FM_RADIO
+        ) {
+            playQueue(listOf(track), 0)
+            return
+        }
         val existingIdx = queueTracks.indexOfFirst { it.id == track.id }
         if (existingIdx >= 0) {
             playQueue(queueTracks, existingIdx)
         } else {
-            val updated = listOf(track) + queueTracks
+            val updated = listOf(track) + queueTracks.filter {
+                it.sourceType != com.example.data.model.TrackSourceType.RADIO_LIVE &&
+                    it.sourceType != com.example.data.model.TrackSourceType.FM_RADIO
+            }
             playQueue(updated, 0)
         }
     }
@@ -289,6 +313,7 @@ class PlaybackController(
         val target = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
         mc.seekTo(target)
         _playbackState.update { it.copy(positionMs = target) }
+        syncStateFromPlayer(mc)
     }
 
     fun seekToFraction(fraction: Float) {
@@ -434,6 +459,11 @@ class PlaybackController(
                 repeatMode = repeat
             )
         }
+        audioEffectsManager.updatePlaybackStatus(
+            track = track,
+            isPlaying = mc.isPlaying,
+            hasError = _playbackState.value.errorMessage != null
+        )
         if (track != null) {
             MusaWidgetUpdater.updateAllWidgets(
                 context = context,
