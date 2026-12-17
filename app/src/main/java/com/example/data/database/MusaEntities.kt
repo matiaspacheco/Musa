@@ -6,7 +6,6 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.example.data.model.DownloadRecord
 import com.example.data.model.DownloadStatus
-import com.example.data.model.RadioKind
 import com.example.data.model.RadioStation
 import com.example.data.model.Track
 import com.example.data.model.TrackSourceType
@@ -92,28 +91,36 @@ data class SongEntity(
 @Entity(tableName = "radio_stations")
 data class RadioStationEntity(
     @PrimaryKey val id: String,
-    val kind: String,
     val name: String,
     val subtitle: String = "",
-    val streamUrl: String? = null,
-    val frequencyKhz: Int = 0,
+    val streamUrl: String = "",
+    val country: String = "",
+    val city: String = "",
+    val genre: String = "",
+    val language: String = "",
+    val category: String = "",
     val artworkUrl: String? = null,
     val formatLabel: String = "",
     val isFavorite: Boolean = false,
+    val isCustom: Boolean = false,
     val playCount: Int = 0,
     val lastPlayedAt: Long = 0L,
     val dateAdded: Long = System.currentTimeMillis()
 ) {
     fun toDomain(): RadioStation = RadioStation(
         id = id,
-        kind = runCatching { RadioKind.valueOf(kind) }.getOrDefault(RadioKind.ONLINE),
         name = name,
         subtitle = subtitle,
         streamUrl = streamUrl,
-        frequencyKhz = frequencyKhz,
+        country = country,
+        city = city,
+        genre = genre,
+        language = language,
+        category = category,
         artworkUrl = artworkUrl,
         formatLabel = formatLabel,
         isFavorite = isFavorite,
+        isCustom = isCustom,
         playCount = playCount,
         lastPlayedAt = lastPlayedAt,
         dateAdded = dateAdded
@@ -122,14 +129,18 @@ data class RadioStationEntity(
     companion object {
         fun fromDomain(station: RadioStation): RadioStationEntity = RadioStationEntity(
             id = station.id,
-            kind = station.kind.name,
             name = station.name,
             subtitle = station.subtitle,
             streamUrl = station.streamUrl,
-            frequencyKhz = station.frequencyKhz,
+            country = station.country,
+            city = station.city,
+            genre = station.genre,
+            language = station.language,
+            category = station.category,
             artworkUrl = station.artworkUrl,
             formatLabel = station.formatLabel,
             isFavorite = station.isFavorite,
+            isCustom = station.isCustom,
             playCount = station.playCount,
             lastPlayedAt = station.lastPlayedAt,
             dateAdded = station.dateAdded

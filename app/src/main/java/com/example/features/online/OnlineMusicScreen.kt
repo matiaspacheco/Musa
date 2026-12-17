@@ -125,7 +125,7 @@ fun OnlineMusicScreen(
                         onClick = onOpenRadioSection,
                         modifier = Modifier.testTag("online_open_radio_btn")
                     ) {
-                        Icon(Icons.Rounded.Radio, contentDescription = "Ir a Radio FM y Online")
+                        Icon(Icons.Rounded.Radio, contentDescription = "Ir a Radio Online")
                     }
                     IconButton(
                         onClick = { showCustomStreamDialog = true },

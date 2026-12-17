@@ -16,10 +16,12 @@ import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * Envoltorio de Player para MediaSession que garantiza:
- * 1. Duración válida en getDuration(), getContentDuration(), getMediaMetadata() y getCurrentTimeline().
- * 2. Capacidad de búsqueda (COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM / ACTION_SEEK_TO) para pistas no-en-vivo.
- * 3. Re-emisión de onMediaMetadataChanged / onTimelineChanged cuando ExoPlayer resuelve duración en STATE_READY.
- * 4. Sincronización periódica limpia de posición/velocidad durante reproducción activa.
+ * 1. Duración válida en getDuration(), getContentDuration(), getMediaMetadata() y getCurrentTimeline() (Window + Period)
+ *    para pistas finitas (especialmente MP3 locales), manteniendo C.TIME_UNSET para streams en vivo.
+ * 2. Capacidad de búsqueda (COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM / ACTION_SEEK_TO) y clamping en todos los métodos seekTo.
+ * 3. Orden de despacho consistente hacia MediaSession (metadatos + timeline + comandos antes del estado PLAYING/READY)
+ *    para que Android MediaStyle muestre la barra de progreso y controles desde el inicio.
+ * 4. Propagación limpia de posición/velocidad sin sobrescribir duración resuelta cuando llegan tags ID3 o ICY.
  */
 @OptIn(UnstableApi::class)
 class MusaSessionPlayer(delegate: Player) : ForwardingPlayer(delegate) {
@@ -28,6 +30,7 @@ class MusaSessionPlayer(delegate: Player) : ForwardingPlayer(delegate) {
     private var bridgeAttached = false
     private var lastDispatchedDurationMs: Long = C.TIME_UNSET
     private var lastDispatchedMediaId: String? = null
+    private var lastDispatchedMetadataSignature: Int = 0
 
     private val bridgeListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
@@ -43,20 +46,22 @@ class MusaSessionPlayer(delegate: Player) : ForwardingPlayer(delegate) {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             lastDispatchedDurationMs = C.TIME_UNSET
             lastDispatchedMediaId = mediaItem?.mediaId
-            sessionListeners.forEach { it.onMediaItemTransition(mediaItem, reason) }
+            lastDispatchedMetadataSignature = 0
             dispatchMetadataIfResolved(force = true)
+            sessionListeners.forEach { it.onMediaItemTransition(mediaItem, reason) }
         }
 
         override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
             val enriched = getMediaMetadata()
+            lastDispatchedMetadataSignature = enriched.hashCode()
             sessionListeners.forEach { it.onMediaMetadataChanged(enriched) }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            sessionListeners.forEach { it.onPlaybackStateChanged(playbackState) }
             if (playbackState == STATE_READY) {
                 dispatchMetadataIfResolved(force = true)
             }
+            sessionListeners.forEach { it.onPlaybackStateChanged(playbackState) }
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -68,8 +73,10 @@ class MusaSessionPlayer(delegate: Player) : ForwardingPlayer(delegate) {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) {
+                dispatchMetadataIfResolved()
+            }
             sessionListeners.forEach { it.onIsPlayingChanged(isPlaying) }
-            dispatchMetadataIfResolved()
         }
 
         override fun onIsLoadingChanged(isLoading: Boolean) {
@@ -118,6 +125,7 @@ class MusaSessionPlayer(delegate: Player) : ForwardingPlayer(delegate) {
     }
 
     fun resolveDurationMs(): Long {
+        if (super.isCurrentMediaItemLive()) return C.TIME_UNSET
         val raw = super.getDuration()
         if (raw != C.TIME_UNSET && raw > 0L) return raw
         val metaDur = super.getMediaMetadata().durationMs
@@ -130,6 +138,7 @@ class MusaSessionPlayer(delegate: Player) : ForwardingPlayer(delegate) {
     override fun getDuration(): Long = resolveDurationMs()
 
     override fun getContentDuration(): Long {
+        if (super.isCurrentMediaItemLive()) return C.TIME_UNSET
         val raw = super.getContentDuration()
         if (raw != C.TIME_UNSET && raw > 0L) return raw
         return resolveDurationMs()
@@ -137,6 +146,13 @@ class MusaSessionPlayer(delegate: Player) : ForwardingPlayer(delegate) {
 
     override fun getMediaMetadata(): MediaMetadata {
         val base = super.getMediaMetadata()
+        if (isCurrentMediaItemLive) {
+            return if (base.durationMs != null) {
+                base.buildUpon().setDurationMs(null).build()
+            } else {
+                base
+            }
+        }
         val resolved = resolveDurationMs()
         return if (resolved != C.TIME_UNSET && resolved > 0L && base.durationMs != resolved) {
             base.buildUpon().setDurationMs(resolved).build()
@@ -146,8 +162,9 @@ class MusaSessionPlayer(delegate: Player) : ForwardingPlayer(delegate) {
     }
 
     override fun isCurrentMediaItemSeekable(): Boolean {
+        if (isCurrentMediaItemLive) return false
         if (super.isCurrentMediaItemSeekable()) return true
-        return !isCurrentMediaItemLive && resolveDurationMs() > 0L
+        return resolveDurationMs() > 0L
     }
 
     override fun isCommandAvailable(command: Int): Boolean {
@@ -179,6 +196,7 @@ class MusaSessionPlayer(delegate: Player) : ForwardingPlayer(delegate) {
             (window.durationUs == C.TIME_UNSET || window.durationUs <= 0L || !window.isSeekable)
         if (!needsPatch) return raw
 
+        val durationUs = Util.msToUs(resolved)
         return object : ForwardingTimeline(raw) {
             override fun getWindow(
                 windowIndex: Int,
@@ -187,11 +205,23 @@ class MusaSessionPlayer(delegate: Player) : ForwardingPlayer(delegate) {
             ): Timeline.Window {
                 super.getWindow(windowIndex, window, defaultPositionProjectionUs)
                 if (windowIndex == idx) {
-                    window.durationUs = Util.msToUs(resolved)
+                    window.durationUs = durationUs
                     window.isSeekable = true
                     window.isDynamic = false
                 }
                 return window
+            }
+
+            override fun getPeriod(
+                periodIndex: Int,
+                period: Timeline.Period,
+                setIds: Boolean
+            ): Timeline.Period {
+                super.getPeriod(periodIndex, period, setIds)
+                if (period.windowIndex == idx && period.durationUs <= 0L) {
+                    period.durationUs = durationUs
+                }
+                return period
             }
         }
     }
@@ -200,6 +230,23 @@ class MusaSessionPlayer(delegate: Player) : ForwardingPlayer(delegate) {
         val dur = resolveDurationMs()
         val clamped = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
         super.seekTo(clamped)
+        notifyPositionSyncTick()
+    }
+
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        val dur = if (mediaItemIndex == currentMediaItemIndex) resolveDurationMs() else C.TIME_UNSET
+        val clamped = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
+        super.seekTo(mediaItemIndex, clamped)
+        notifyPositionSyncTick()
+    }
+
+    override fun seekToDefaultPosition() {
+        super.seekToDefaultPosition()
+        notifyPositionSyncTick()
+    }
+
+    override fun seekToDefaultPosition(mediaItemIndex: Int) {
+        super.seekToDefaultPosition(mediaItemIndex)
         notifyPositionSyncTick()
     }
 
@@ -242,10 +289,16 @@ class MusaSessionPlayer(delegate: Player) : ForwardingPlayer(delegate) {
     private fun dispatchMetadataIfResolved(force: Boolean = false) {
         val curId = currentMediaItem?.mediaId
         val resolved = resolveDurationMs()
-        if (force || curId != lastDispatchedMediaId || (resolved > 0L && resolved != lastDispatchedDurationMs)) {
+        val enriched = getMediaMetadata()
+        val sig = enriched.hashCode()
+        val changed = force ||
+            curId != lastDispatchedMediaId ||
+            (resolved > 0L && resolved != lastDispatchedDurationMs) ||
+            sig != lastDispatchedMetadataSignature
+        if (changed) {
             lastDispatchedMediaId = curId
             lastDispatchedDurationMs = resolved
-            val enriched = getMediaMetadata()
+            lastDispatchedMetadataSignature = sig
             val timeline = getCurrentTimeline()
             val commands = getAvailableCommands()
             sessionListeners.forEach { listener ->

@@ -226,8 +226,9 @@ fun FullPlayerScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Tiempo transcurrido ~ Duración total (Fiel a Imagen 2: 0:45 ~ 2:30)
+        // Tiempo transcurrido ~ Duración total (o estado EN VIVO / Conectando... para Radio Online)
         val totalLabel = when {
+            track?.isLiveStream == true && playbackState.isBuffering -> "CONECTANDO..."
             track?.isLiveStream == true -> "EN VIVO"
             playbackState.durationMs > 0L -> FormatUtils.formatDuration(playbackState.durationMs)
             else -> "0:00"
@@ -255,12 +256,13 @@ fun FullPlayerScreen(
             style = MaterialTheme.typography.labelMedium.copy(
                 fontSize = 13.sp,
                 fontFeatureSettings = "tnum"
-            )
+            ),
+            modifier = Modifier.testTag("player_time_or_live_label")
         )
 
         Spacer(modifier = Modifier.weight(0.55f))
 
-        // Nombre de canción y artista centrados
+        // Nombre de canción y artista centrados (y metadatos ICY reales si el stream los emite)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -300,6 +302,19 @@ fun FullPlayerScreen(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
+            val realIcy = playbackState.liveStreamMetadata
+            if (track?.isLiveStream == true && !realIcy.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Sonando: $realIcy",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("player_live_icy_metadata")
+                )
+            }
         }
 
         Spacer(modifier = Modifier.weight(0.65f))

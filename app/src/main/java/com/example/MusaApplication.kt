@@ -11,7 +11,6 @@ import com.example.service.MusaAudioEffectsManager
 import com.example.service.MusaEqualizerAudioProcessor
 import com.example.service.MusaSpectrumBufferSink
 import com.example.service.PlaybackController
-import com.example.service.radio.FmRadioController
 
 class MusaApplication : Application() {
 
@@ -38,13 +37,6 @@ class MusaApplication : Application() {
         MusaAudioEffectsManager(
             equalizerProcessor = equalizerProcessor,
             spectrumSink = spectrumSink
-        )
-    }
-
-    val fmRadioController: FmRadioController by lazy {
-        FmRadioController(
-            context = this,
-            repository = repository
         )
     }
 

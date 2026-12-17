@@ -88,7 +88,6 @@ class MusaPlaybackService : MediaSessionService() {
 
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
-            .setConstantBitrateSeekingAlwaysEnabled(true)
 
         player = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this, extractorsFactory))
@@ -98,6 +97,27 @@ class MusaPlaybackService : MediaSessionService() {
             .build()
 
         sessionPlayer = MusaSessionPlayer(player)
+
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val sessionPendingIntent = PendingIntent.getActivity(
+            this,
+            100,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
+            .setSessionActivity(sessionPendingIntent)
+            .build()
+
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider.Builder(this)
+                .setChannelId(CHANNEL_ID)
+                .setNotificationId(1001)
+                .build()
+        )
 
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -125,33 +145,16 @@ class MusaPlaybackService : MediaSessionService() {
                 updateWidgetsNow()
             }
 
+            override fun onMediaMetadataChanged(mediaMetadata: androidx.media3.common.MediaMetadata) {
+                updateWidgetsNow()
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 stopPositionTicker()
                 spectrumSink.resetIdle()
                 updateWidgetsNow()
             }
         })
-
-        val openAppIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val sessionPendingIntent = PendingIntent.getActivity(
-            this,
-            100,
-            openAppIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        mediaSession = MediaSession.Builder(this, sessionPlayer)
-            .setSessionActivity(sessionPendingIntent)
-            .build()
-
-        setMediaNotificationProvider(
-            DefaultMediaNotificationProvider.Builder(this)
-                .setChannelId(CHANNEL_ID)
-                .setNotificationId(1001)
-                .build()
-        )
 
         prefsJob = serviceScope.launch {
             app.preferencesRepository.preferencesFlow.collect { prefs ->

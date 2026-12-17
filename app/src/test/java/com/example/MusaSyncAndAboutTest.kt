@@ -51,9 +51,9 @@ class MusaSyncAndAboutTest {
     }
 
     @Test
-    fun `version bump matches release 1_0_3 build 4`() {
-        assertEquals("1.0.3", BuildConfig.VERSION_NAME)
-        assertEquals(4, BuildConfig.VERSION_CODE)
+    fun `version bump matches release 1_0_4 build 5`() {
+        assertEquals("1.0.4", BuildConfig.VERSION_NAME)
+        assertEquals(5, BuildConfig.VERSION_CODE)
     }
 
     @Test
@@ -170,7 +170,7 @@ class MusaSyncAndAboutTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("about_version_badge").assertIsDisplayed()
-        composeRule.onNodeWithText("Versión 1.0.3 (Build 4)").assertIsDisplayed()
+        composeRule.onNodeWithText("Versión 1.0.4 (Build 5)").assertIsDisplayed()
         composeRule.onNodeWithText(
             "Creada por Matías Pacheco con la asistencia de ChatGPT y Google AI Studio."
         ).assertIsDisplayed()

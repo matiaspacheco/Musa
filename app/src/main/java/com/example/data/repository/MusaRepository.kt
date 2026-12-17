@@ -14,7 +14,7 @@ import com.example.data.local.LocalMusicScanner
 import com.example.data.model.DownloadRecord
 import com.example.data.model.OnlineTrackResult
 import com.example.data.model.PlaylistSummary
-import com.example.data.model.RadioKind
+import com.example.data.model.RadioSearchFilter
 import com.example.data.model.RadioStation
 import com.example.data.model.Track
 import com.example.data.model.TrackSourceType
@@ -45,12 +45,12 @@ class MusaRepository(
     /** Combined available music tracks (excluding radios) for metadata sync & playlist song picker. */
     val allSongs: Flow<List<Track>> = dao.observeAllSongs().map { list -> list.map { it.toDomain() } }
 
-    /** RadioLibrary: independent stations (FM & Online). */
+    /** RadioLibrary: exclusivamente emisoras de Radio Online (favoritas, recientes y personalizadas). */
     val radioStations: Flow<List<RadioStation>> = dao.observeAllRadioStations().map { list -> list.map { it.toDomain() } }
-    val onlineRadioStations: Flow<List<RadioStation>> = dao.observeRadioStationsByKind(RadioKind.ONLINE.name)
-        .map { list -> list.map { it.toDomain() } }
-    val fmRadioStations: Flow<List<RadioStation>> = dao.observeRadioStationsByKind(RadioKind.FM.name)
-        .map { list -> list.map { it.toDomain() } }
+    val onlineRadioStations: Flow<List<RadioStation>> = radioStations
+    val favoriteRadioStations: Flow<List<RadioStation>> = dao.observeFavoriteRadioStations().map { list -> list.map { it.toDomain() } }
+    val recentRadioStations: Flow<List<RadioStation>> = dao.observeRecentRadioStations().map { list -> list.map { it.toDomain() } }
+    val customRadioStations: Flow<List<RadioStation>> = dao.observeCustomRadioStations().map { list -> list.map { it.toDomain() } }
 
     val offlineSongs: Flow<List<Track>> = dao.observeOfflineSongs().map { list -> list.map { it.toDomain() } }
     val favorites: Flow<List<Track>> = dao.observeFavorites().map { list -> list.map { it.toDomain() } }
@@ -114,7 +114,6 @@ class MusaRepository(
                     }
                 }
             } else {
-                // Without MediaStore permission, validate previously indexed local_* URIs individually
                 for (old in existingMediaStore) {
                     if (localScanner.isTrackAccessible(old)) {
                         activeSongs += old.copy(isAvailable = true)
@@ -194,24 +193,24 @@ class MusaRepository(
 
     /**
      * Quita una canción de la biblioteca de MUSA SIN borrar el archivo físico del teléfono ni eliminarla de playlists.
-     * - Si es local: se oculta de la biblioteca (inLibrary = false) y permanece intacta en playlists y almacenamiento.
-     * - Si es online: se quita de OnlineLibrary (si está en alguna playlist o descargada se conserva la referencia con inLibrary = false; si no, se limpia el registro).
      */
     suspend fun removeSongFromLibrary(track: Track) {
-        val existing = dao.getSongById(track.id) ?: return
+        val existing = dao.getSongById(track.id)
         when (track.sourceType) {
             TrackSourceType.LOCAL, TrackSourceType.DOWNLOADED -> {
-                dao.setInLibrary(track.id, false)
+                if (existing != null) dao.setInLibrary(track.id, false)
             }
             TrackSourceType.ARCHIVE_ORG, TrackSourceType.CUSTOM_STREAM -> {
-                val playlistRefs = dao.countPlaylistReferencesForSong(track.id)
-                if (playlistRefs > 0 || existing.isDownloaded) {
-                    dao.setInLibrary(track.id, false)
-                } else {
-                    dao.deleteSongById(track.id)
+                if (existing != null) {
+                    val playlistRefs = dao.countPlaylistReferencesForSong(track.id)
+                    if (playlistRefs > 0 || existing.isDownloaded) {
+                        dao.setInLibrary(track.id, false)
+                    } else {
+                        dao.deleteSongById(track.id)
+                    }
                 }
             }
-            TrackSourceType.RADIO_LIVE, TrackSourceType.FM_RADIO -> {
+            TrackSourceType.RADIO_LIVE -> {
                 dao.deleteRadioStationById(track.id)
             }
         }
@@ -244,17 +243,15 @@ class MusaRepository(
     }
 
     suspend fun toggleFavorite(track: Track) {
-        if (track.sourceType == TrackSourceType.RADIO_LIVE || track.sourceType == TrackSourceType.FM_RADIO) {
+        if (track.sourceType == TrackSourceType.RADIO_LIVE) {
             val existingStation = dao.getRadioStationById(track.id)
             if (existingStation == null) {
-                val kind = if (track.sourceType == TrackSourceType.FM_RADIO) RadioKind.FM else RadioKind.ONLINE
                 dao.upsertRadioStation(
                     RadioStationEntity(
                         id = track.id,
-                        kind = kind.name,
                         name = track.title,
                         subtitle = track.artist,
-                        streamUrl = track.remoteUrl ?: track.uri.takeIf { it.startsWith("http") },
+                        streamUrl = track.remoteUrl ?: track.uri,
                         artworkUrl = track.artworkUri,
                         formatLabel = track.mimeType,
                         isFavorite = true
@@ -281,13 +278,30 @@ class MusaRepository(
 
     /**
      * Registra reproducción sin contaminar bibliotecas:
-     * - Radios: actualiza solo radio_stations si ya estaba guardada, nunca inserta en songs.
-     * - Online no guardado: si se inserta para estadísticas internas, usa inLibrary = false para no aparecer ni en LocalLibrary ni en OnlineLibrary.
+     * - Radios: registra historial en radio_stations (Recientes) sin tocar nunca la tabla songs.
+     * - Online no guardado: usa inLibrary = false para no aparecer ni en LocalLibrary ni en OnlineLibrary.
      */
     suspend fun registerSongAndRecordPlay(track: Track) {
         val now = System.currentTimeMillis()
-        if (track.sourceType == TrackSourceType.RADIO_LIVE || track.sourceType == TrackSourceType.FM_RADIO) {
-            if (dao.getRadioStationById(track.id) != null) {
+        if (track.sourceType == TrackSourceType.RADIO_LIVE) {
+            val existing = dao.getRadioStationById(track.id)
+            if (existing == null) {
+                dao.upsertRadioStation(
+                    RadioStationEntity(
+                        id = track.id,
+                        name = track.title,
+                        subtitle = track.artist,
+                        streamUrl = track.remoteUrl ?: track.uri,
+                        artworkUrl = track.artworkUri,
+                        formatLabel = track.mimeType,
+                        isFavorite = false,
+                        isCustom = track.id.startsWith("radio_custom_"),
+                        playCount = 1,
+                        lastPlayedAt = now,
+                        dateAdded = now
+                    )
+                )
+            } else {
                 dao.recordRadioPlay(track.id, now)
             }
             return
@@ -310,11 +324,26 @@ class MusaRepository(
         }
     }
 
+    suspend fun recordRadioStationPlay(station: RadioStation) {
+        val now = System.currentTimeMillis()
+        val existing = dao.getRadioStationById(station.id)
+        if (existing == null) {
+            dao.upsertRadioStation(
+                RadioStationEntity.fromDomain(
+                    station.copy(
+                        playCount = 1,
+                        lastPlayedAt = now
+                    )
+                )
+            )
+        } else {
+            dao.recordRadioPlay(station.id, now)
+        }
+    }
+
     suspend fun saveQueue(tracks: List<Track>) {
         val musicQueue = tracks.filter {
-            it.isAvailable &&
-                it.sourceType != TrackSourceType.RADIO_LIVE &&
-                it.sourceType != TrackSourceType.FM_RADIO
+            it.isAvailable && it.sourceType != TrackSourceType.RADIO_LIVE
         }
         for (t in musicQueue) {
             val belongsInLibrary = t.sourceType == TrackSourceType.LOCAL
@@ -327,9 +356,7 @@ class MusaRepository(
         return dao.getPersistedQueueSongs()
             .map { it.toDomain() }
             .filter {
-                it.sourceType != TrackSourceType.RADIO_LIVE &&
-                    it.sourceType != TrackSourceType.FM_RADIO &&
-                    isTrackPlayableNow(it)
+                it.sourceType != TrackSourceType.RADIO_LIVE && isTrackPlayableNow(it)
             }
     }
 
@@ -352,7 +379,7 @@ class MusaRepository(
     }
 
     suspend fun addSongToPlaylist(playlistId: Long, track: Track) {
-        if (track.sourceType == TrackSourceType.RADIO_LIVE || track.sourceType == TrackSourceType.FM_RADIO) {
+        if (track.sourceType == TrackSourceType.RADIO_LIVE) {
             return
         }
         val belongsInLibrary = track.sourceType == TrackSourceType.LOCAL
@@ -374,8 +401,20 @@ class MusaRepository(
         return onlineRepo.searchInternetArchive(query)
     }
 
+    suspend fun searchRadioStations(filter: RadioSearchFilter): Result<List<OnlineTrackResult>> {
+        return onlineRepo.searchRadioStations(filter)
+    }
+
     suspend fun searchRadioStations(query: String): Result<List<OnlineTrackResult>> {
         return onlineRepo.searchRadioStations(query)
+    }
+
+    suspend fun fetchPopularRadios(): Result<List<OnlineTrackResult>> {
+        return onlineRepo.fetchPopularRadioStations()
+    }
+
+    suspend fun fetchRecommendedRadios(): Result<List<OnlineTrackResult>> {
+        return onlineRepo.fetchRecommendedRadioStations()
     }
 
     fun onlineResultToTrack(item: OnlineTrackResult, inLibrary: Boolean = false): Track {
@@ -424,66 +463,87 @@ class MusaRepository(
         return track
     }
 
-    // --- RadioLibrary (FM + Online) ---
-    fun onlineResultToRadioStation(item: OnlineTrackResult, favorite: Boolean = true): RadioStation {
+    // --- RadioLibrary (Exclusivamente Radio Online) ---
+    fun onlineResultToRadioStation(
+        item: OnlineTrackResult,
+        favorite: Boolean = false,
+        category: String = ""
+    ): RadioStation {
         return RadioStation(
             id = item.id,
-            kind = RadioKind.ONLINE,
             name = item.title,
             subtitle = item.artist,
             streamUrl = item.streamUrl,
-            frequencyKhz = 0,
+            country = item.country,
+            city = item.city,
+            genre = item.genre,
+            language = item.language,
+            category = category,
             artworkUrl = item.artworkUrl,
             formatLabel = item.formatLabel,
-            isFavorite = favorite
+            isFavorite = favorite,
+            isCustom = false
         )
+    }
+
+    suspend fun cacheRadioStationMetadata(item: OnlineTrackResult) {
+        val station = onlineResultToRadioStation(item, favorite = false)
+        dao.insertRadioStationIgnore(RadioStationEntity.fromDomain(station))
     }
 
     suspend fun saveOnlineRadioStation(item: OnlineTrackResult, favorite: Boolean = true): RadioStation {
         val existing = dao.getRadioStationById(item.id)?.toDomain()
-        val station = existing?.copy(isFavorite = favorite) ?: onlineResultToRadioStation(item, favorite)
+        val station = existing?.copy(
+            isFavorite = favorite,
+            country = existing.country.ifBlank { item.country },
+            city = existing.city.ifBlank { item.city },
+            genre = existing.genre.ifBlank { item.genre },
+            language = existing.language.ifBlank { item.language },
+            artworkUrl = existing.artworkUrl ?: item.artworkUrl
+        ) ?: onlineResultToRadioStation(item, favorite)
         dao.upsertRadioStation(RadioStationEntity.fromDomain(station))
         return station
     }
 
-    suspend fun addCustomOnlineRadio(name: String, subtitle: String, streamUrl: String): RadioStation {
-        val cleanUrl = streamUrl.trim()
+    suspend fun addCustomOnlineRadio(
+        name: String,
+        streamUrl: String,
+        country: String = "",
+        genre: String = "",
+        artworkUrl: String? = null,
+        validateNetwork: Boolean = true
+    ): Result<RadioStation> {
+        val validation = onlineRepo.validateCustomRadioStream(streamUrl, probeNetwork = validateNetwork)
+        if (!validation.isValid) {
+            return Result.failure(IllegalArgumentException(validation.errorMessage ?: "Enlace de radio no válido"))
+        }
+
+        val cleanUrl = validation.normalizedUrl
+        val cleanCountry = country.trim()
+        val cleanGenre = genre.trim()
+        val cleanArt = artworkUrl?.trim()?.takeIf {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        }
+        val subtitle = listOfNotNull(
+            cleanCountry.takeIf { it.isNotBlank() },
+            cleanGenre.takeIf { it.isNotBlank() }
+        ).joinToString(" • ").ifBlank { "Emisora personalizada" }
+
         val station = RadioStation(
             id = "radio_custom_${cleanUrl.hashCode().toUInt()}",
-            kind = RadioKind.ONLINE,
-            name = name.trim().ifBlank { "Radio Online" },
-            subtitle = subtitle.trim().ifBlank { "Emisora personalizada" },
-            streamUrl = cleanUrl,
-            formatLabel = "STREAM",
-            isFavorite = true
-        )
-        dao.upsertRadioStation(RadioStationEntity.fromDomain(station))
-        return station
-    }
-
-    suspend fun saveFmRadioStation(
-        frequencyKhz: Int,
-        name: String?,
-        subtitle: String = "Radio FM • Argentina",
-        favorite: Boolean = true
-    ): RadioStation {
-        val id = "fm_$frequencyKhz"
-        val label = String.format(java.util.Locale.US, "%.1f MHz", frequencyKhz / 1000f)
-        val existing = dao.getRadioStationById(id)?.toDomain()
-        val station = (existing ?: RadioStation(
-            id = id,
-            kind = RadioKind.FM,
-            name = name?.takeIf { it.isNotBlank() } ?: "FM $label",
+            name = name.trim().ifBlank { "Radio Personalizada" },
             subtitle = subtitle,
-            frequencyKhz = frequencyKhz,
-            formatLabel = "FM",
-            isFavorite = favorite
-        )).copy(
-            name = name?.takeIf { it.isNotBlank() } ?: existing?.name ?: "FM $label",
-            isFavorite = favorite
+            streamUrl = cleanUrl,
+            country = cleanCountry,
+            genre = cleanGenre,
+            category = cleanGenre,
+            artworkUrl = cleanArt,
+            formatLabel = validation.detectedContentType ?: "STREAM",
+            isFavorite = true,
+            isCustom = true
         )
         dao.upsertRadioStation(RadioStationEntity.fromDomain(station))
-        return station
+        return Result.success(station)
     }
 
     suspend fun toggleRadioStationFavorite(station: RadioStation) {
@@ -492,6 +552,15 @@ class MusaRepository(
             dao.upsertRadioStation(RadioStationEntity.fromDomain(station.copy(isFavorite = true)))
         } else {
             dao.setRadioFavorite(station.id, !existing.isFavorite)
+        }
+    }
+
+    suspend fun toggleOnlineResultFavorite(item: OnlineTrackResult) {
+        val existing = dao.getRadioStationById(item.id)
+        if (existing == null) {
+            saveOnlineRadioStation(item, favorite = true)
+        } else {
+            dao.setRadioFavorite(item.id, !existing.isFavorite)
         }
     }
 

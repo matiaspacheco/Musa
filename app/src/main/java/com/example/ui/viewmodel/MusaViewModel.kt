@@ -1,8 +1,8 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
-import android.database.ContentObserver
 import android.content.Intent
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -15,12 +15,12 @@ import com.example.data.local.DuplicateGroup
 import com.example.data.model.DownloadRecord
 import com.example.data.model.EqualizerPresets
 import com.example.data.model.EqualizerUiState
-import com.example.data.model.FmBandRegion
-import com.example.data.model.FmRadioUiState
 import com.example.data.model.LibrarySortOrder
 import com.example.data.model.OnlineTrackResult
 import com.example.data.model.PlaybackUiState
 import com.example.data.model.PlaylistSummary
+import com.example.data.model.RadioCategory
+import com.example.data.model.RadioSearchFilter
 import com.example.data.model.RadioStation
 import com.example.data.model.Track
 import com.example.data.model.TrackSourceType
@@ -49,8 +49,11 @@ enum class OnlineSourceTab(val label: String) {
 }
 
 enum class RadioSectionTab(val label: String) {
-    FM("Radio FM"),
-    ONLINE("Radio Online")
+    EXPLORE("Explorar"),
+    POPULAR("Populares"),
+    RECOMMENDED("Recomendadas"),
+    FAVORITES("Favoritas"),
+    RECENTS("Recientes")
 }
 
 class MusaViewModel(application: Application) : AndroidViewModel(application) {
@@ -60,7 +63,6 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
     private val preferencesRepo = app.preferencesRepository
     private val playbackController = app.playbackController
     private val audioEffects = app.audioEffectsManager
-    private val fmRadioController = app.fmRadioController
 
     val preferences: StateFlow<UserPreferences> = preferencesRepo.preferencesFlow.stateIn(
         viewModelScope,
@@ -70,7 +72,6 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
 
     val playbackState: StateFlow<PlaybackUiState> = playbackController.playbackState
     val equalizerState: StateFlow<EqualizerUiState> = audioEffects.state
-    val fmRadioState: StateFlow<FmRadioUiState> = fmRadioController.uiState
 
     /** LocalLibrary: exclusivamente archivos de audio físicos del teléfono / tarjeta SD. */
     val allSongs: StateFlow<List<Track>> = repository.localLibrarySongs.stateIn(
@@ -87,11 +88,14 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
     )
 
-    /** RadioLibrary: emisoras guardadas / favoritas de FM y Online. */
+    /** RadioLibrary: emisoras de Radio Online (todas, favoritas y recientes). */
     val onlineRadioStations: StateFlow<List<RadioStation>> = repository.onlineRadioStations.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
     )
-    val fmRadioStations: StateFlow<List<RadioStation>> = repository.fmRadioStations.stateIn(
+    val favoriteRadioStations: StateFlow<List<RadioStation>> = repository.favoriteRadioStations.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+    val recentRadioStations: StateFlow<List<RadioStation>> = repository.recentRadioStations.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
     )
 
@@ -151,15 +155,33 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
     private val _onlineError = MutableStateFlow<String?>(null)
     val onlineError: StateFlow<String?> = _onlineError.asStateFlow()
 
-    // Radio Online Search
+    // Radio Online completa
+    private val _radioSectionTab = MutableStateFlow(RadioSectionTab.EXPLORE)
+    val radioSectionTab: StateFlow<RadioSectionTab> = _radioSectionTab.asStateFlow()
+
+    private val _radioSearchFilter = MutableStateFlow(RadioSearchFilter())
+    val radioSearchFilter: StateFlow<RadioSearchFilter> = _radioSearchFilter.asStateFlow()
+
     private val _radioSearchResults = MutableStateFlow<List<OnlineTrackResult>>(emptyList())
     val radioSearchResults: StateFlow<List<OnlineTrackResult>> = _radioSearchResults.asStateFlow()
+
+    private val _popularRadios = MutableStateFlow<List<OnlineTrackResult>>(emptyList())
+    val popularRadios: StateFlow<List<OnlineTrackResult>> = _popularRadios.asStateFlow()
+
+    private val _recommendedRadios = MutableStateFlow<List<OnlineTrackResult>>(emptyList())
+    val recommendedRadios: StateFlow<List<OnlineTrackResult>> = _recommendedRadios.asStateFlow()
 
     private val _radioLoading = MutableStateFlow(false)
     val radioLoading: StateFlow<Boolean> = _radioLoading.asStateFlow()
 
     private val _radioError = MutableStateFlow<String?>(null)
     val radioError: StateFlow<String?> = _radioError.asStateFlow()
+
+    private val _customRadioValidating = MutableStateFlow(false)
+    val customRadioValidating: StateFlow<Boolean> = _customRadioValidating.asStateFlow()
+
+    private val _customRadioError = MutableStateFlow<String?>(null)
+    val customRadioError: StateFlow<String?> = _customRadioError.asStateFlow()
 
     val filteredSongs: StateFlow<List<Track>> = combine(
         allSongs,
@@ -384,8 +406,8 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
                     "\"${track.title}\" quitada de la biblioteca (archivo conservado en el teléfono)"
                 TrackSourceType.ARCHIVE_ORG, TrackSourceType.CUSTOM_STREAM ->
                     "\"${track.title}\" quitada de la biblioteca online"
-                TrackSourceType.RADIO_LIVE, TrackSourceType.FM_RADIO ->
-                    "\"${track.title}\" quitada de radios guardadas"
+                TrackSourceType.RADIO_LIVE ->
+                    "\"${track.title}\" quitada de Radio Online"
             }
         }
     }
@@ -534,12 +556,56 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- RadioLibrary (Radio FM + Radio Online) ---
-    fun searchOnlineRadios(query: String) {
+    // --- Radio Online (Explorar, Populares, Recomendadas, Favoritas, Recientes, Personalizadas) ---
+    fun selectRadioSectionTab(tab: RadioSectionTab) {
+        _radioSectionTab.value = tab
+        when (tab) {
+            RadioSectionTab.EXPLORE -> {
+                if (_radioSearchResults.value.isEmpty() && !_radioLoading.value) {
+                    searchOnlineRadios(_radioSearchFilter.value)
+                }
+            }
+            RadioSectionTab.POPULAR -> {
+                if (_popularRadios.value.isEmpty() && !_radioLoading.value) {
+                    loadPopularRadios()
+                }
+            }
+            RadioSectionTab.RECOMMENDED -> {
+                if (_recommendedRadios.value.isEmpty() && !_radioLoading.value) {
+                    loadRecommendedRadios()
+                }
+            }
+            RadioSectionTab.FAVORITES, RadioSectionTab.RECENTS -> Unit
+        }
+    }
+
+    fun updateRadioFilter(filter: RadioSearchFilter, triggerSearch: Boolean = true) {
+        _radioSearchFilter.value = filter
+        if (triggerSearch) {
+            if (_radioSectionTab.value != RadioSectionTab.EXPLORE) {
+                _radioSectionTab.value = RadioSectionTab.EXPLORE
+            }
+            searchOnlineRadios(filter)
+        }
+    }
+
+    fun selectRadioCategory(category: RadioCategory?) {
+        val current = _radioSearchFilter.value
+        val nextCat = if (current.category == category) null else category
+        val updated = current.copy(category = nextCat)
+        updateRadioFilter(updated, triggerSearch = true)
+    }
+
+    fun clearRadioFilters() {
+        updateRadioFilter(RadioSearchFilter(), triggerSearch = true)
+    }
+
+    fun searchOnlineRadios(filter: RadioSearchFilter = _radioSearchFilter.value) {
+        _radioSearchFilter.value = filter
         viewModelScope.launch {
             _radioLoading.value = true
             _radioError.value = null
-            val result = repository.searchRadioStations(query)
+            val result = repository.searchRadioStations(filter)
             _radioLoading.value = false
             result.onSuccess { list ->
                 _radioSearchResults.value = list
@@ -549,44 +615,93 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun loadPopularRadios(force: Boolean = false) {
+        if (!force && _popularRadios.value.isNotEmpty()) return
+        viewModelScope.launch {
+            _radioLoading.value = true
+            _radioError.value = null
+            val result = repository.fetchPopularRadios()
+            _radioLoading.value = false
+            result.onSuccess { list ->
+                _popularRadios.value = list
+            }.onFailure { err ->
+                _radioError.value = err.message ?: "No se pudieron cargar radios populares"
+            }
+        }
+    }
+
+    fun loadRecommendedRadios(force: Boolean = false) {
+        if (!force && _recommendedRadios.value.isNotEmpty()) return
+        viewModelScope.launch {
+            _radioLoading.value = true
+            _radioError.value = null
+            val result = repository.fetchRecommendedRadios()
+            _radioLoading.value = false
+            result.onSuccess { list ->
+                _recommendedRadios.value = list
+            }.onFailure { err ->
+                _radioError.value = err.message ?: "No se pudieron cargar radios recomendadas"
+            }
+        }
+    }
+
     fun playOnlineRadioResult(item: OnlineTrackResult) {
-        val track = repository.onlineResultToTrack(item, inLibrary = false)
-        playbackController.playSingleTrack(track)
+        viewModelScope.launch {
+            repository.cacheRadioStationMetadata(item)
+            val track = repository.onlineResultToTrack(item, inLibrary = false)
+            playbackController.playSingleTrack(track)
+        }
     }
 
     fun playSavedRadioStation(station: RadioStation) {
-        if (station.kind == com.example.data.model.RadioKind.FM) {
-            fmRadioController.tuneToSavedStation(station)
-            return
-        }
-        val url = station.streamUrl
-        if (url.isNullOrBlank()) {
+        if (station.streamUrl.isBlank()) {
             _statusMessage.value = "Esta emisora no tiene URL válida."
             return
         }
         playbackController.playSingleTrack(station.toPlaybackTrack())
     }
 
-    fun saveOnlineRadioResult(item: OnlineTrackResult) {
+    fun toggleOnlineRadioFavorite(item: OnlineTrackResult) {
         viewModelScope.launch {
-            repository.saveOnlineRadioStation(item, favorite = true)
-            _statusMessage.value = "\"${item.title}\" guardada en Radio Online"
+            repository.toggleOnlineResultFavorite(item)
         }
     }
 
-    fun addCustomOnlineRadio(name: String, subtitle: String, streamUrl: String, playNow: Boolean = true) {
-        val clean = streamUrl.trim()
-        if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
-            _statusMessage.value = "Ingresa una URL de radio HTTP o HTTPS válida."
-            return
-        }
+    fun addCustomOnlineRadio(
+        name: String,
+        streamUrl: String,
+        country: String = "",
+        genre: String = "",
+        artworkUrl: String? = null,
+        playNow: Boolean = true,
+        onSuccess: () -> Unit = {}
+    ) {
         viewModelScope.launch {
-            val station = repository.addCustomOnlineRadio(name, subtitle, clean)
-            if (playNow) {
-                playbackController.playSingleTrack(station.toPlaybackTrack())
+            _customRadioValidating.value = true
+            _customRadioError.value = null
+            val res = repository.addCustomOnlineRadio(
+                name = name,
+                streamUrl = streamUrl,
+                country = country,
+                genre = genre,
+                artworkUrl = artworkUrl,
+                validateNetwork = true
+            )
+            _customRadioValidating.value = false
+            res.onSuccess { station ->
+                if (playNow) {
+                    playbackController.playSingleTrack(station.toPlaybackTrack())
+                }
+                _statusMessage.value = "Emisora \"${station.name}\" guardada en Favoritas"
+                onSuccess()
+            }.onFailure { err ->
+                _customRadioError.value = err.message ?: "La URL ingresada no es un stream de audio válido."
             }
-            _statusMessage.value = "Emisora \"${station.name}\" guardada en Radio"
         }
+    }
+
+    fun clearCustomRadioError() {
+        _customRadioError.value = null
     }
 
     fun toggleRadioStationFavorite(station: RadioStation) {
@@ -598,19 +713,9 @@ class MusaViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteRadioStation(stationId: String) {
         viewModelScope.launch {
             repository.deleteRadioStation(stationId)
-            _statusMessage.value = "Emisora quitada de Radio"
+            _statusMessage.value = "Emisora quitada de Radio Online"
         }
     }
-
-    fun refreshFmDiagnostics() = fmRadioController.refreshDiagnostics()
-    fun toggleFmPower() = fmRadioController.togglePower()
-    fun tuneFmFrequency(freqKhz: Int) = fmRadioController.tuneFrequency(freqKhz)
-    fun stepFmFrequency(up: Boolean) = fmRadioController.stepFrequency(up)
-    fun toggleFmScan(up: Boolean = true) = fmRadioController.toggleScan(up)
-    fun toggleFmMute() = fmRadioController.toggleMute()
-    fun setFmBandRegion(region: FmBandRegion) = fmRadioController.setBandRegion(region)
-    fun saveCurrentFmAsFavorite(customName: String? = null) = fmRadioController.saveCurrentAsFavorite(customName)
-    fun clearFmStatusMessage() = fmRadioController.clearStatusMessage()
 
     // --- Downloads ---
     fun cancelDownload(id: String) = repository.cancelDownload(id)

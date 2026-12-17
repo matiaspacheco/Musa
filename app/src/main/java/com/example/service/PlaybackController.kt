@@ -14,6 +14,7 @@ import com.example.core.prefs.UserPreferencesRepository
 import com.example.data.model.PlaybackUiState
 import com.example.data.model.RepeatModeState
 import com.example.data.model.Track
+import com.example.data.model.TrackSourceType
 import com.example.data.repository.MusaRepository
 import com.example.widget.MusaWidgetUpdater
 import com.google.common.util.concurrent.ListenableFuture
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
 
 class PlaybackController(
     private val context: Context,
@@ -118,7 +120,6 @@ class PlaybackController(
                 mc.prepare()
             }
         } else {
-            // Reconstruct queueTracks from repository/allSongs if service was already alive
             val all = repository.allSongs.first()
             val byId = all.associateBy { it.id }
             val activeIds = (0 until mc.mediaItemCount).mapNotNull { mc.getMediaItemAt(it).mediaId }
@@ -140,7 +141,25 @@ class PlaybackController(
                 syncStateFromPlayer(mc)
             }
 
+            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                val track = currentTrackFrom(mc)
+                val liveMeta = extractRealLiveStreamMetadata(track, mediaMetadata)
+                _playbackState.update { state ->
+                    state.copy(liveStreamMetadata = liveMeta)
+                }
+                if (track != null && track.isLiveStream) {
+                    MusaWidgetUpdater.updateAllWidgets(
+                        context = context,
+                        title = track.title,
+                        artist = liveMeta ?: track.artist,
+                        artworkUri = track.artworkUri,
+                        isPlaying = mc.isPlaying
+                    )
+                }
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                _playbackState.update { it.copy(liveStreamMetadata = null) }
                 syncStateFromPlayer(mc)
                 val track = currentTrackFrom(mc)
                 if (track != null) {
@@ -167,10 +186,17 @@ class PlaybackController(
                         "Archivo de audio no encontrado en el dispositivo."
                     PlaybackException.ERROR_CODE_DECODING_FAILED,
                     PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ->
-                        "Formato de audio no compatible o archivo dañado."
+                        "Formato de audio no compatible o stream no reproducible."
                     else -> "Error al reproducir: ${error.localizedMessage ?: "desconocido"}"
                 }
-                _playbackState.update { it.copy(errorMessage = msg, isPlaying = false, isBuffering = false) }
+                _playbackState.update {
+                    it.copy(
+                        errorMessage = msg,
+                        isPlaying = false,
+                        isBuffering = false,
+                        liveStreamMetadata = null
+                    )
+                }
             }
         })
     }
@@ -183,9 +209,12 @@ class PlaybackController(
                 val mc = controller
                 if (mc != null) {
                     val pos = mc.currentPosition.coerceAtLeast(0L)
-                    val dur = mc.duration.takeIf { it > 0L }
-                        ?: currentTrackFrom(mc)?.durationMs
-                        ?: 0L
+                    val track = currentTrackFrom(mc)
+                    val dur = if (track?.isLiveStream == true) {
+                        0L
+                    } else {
+                        mc.duration.takeIf { it > 0L } ?: track?.durationMs ?: 0L
+                    }
                     _playbackState.update {
                         it.copy(
                             positionMs = pos,
@@ -195,9 +224,9 @@ class PlaybackController(
                         )
                     }
                     saveTick++
-                    if (saveTick >= 8 && mc.isPlaying) {
+                    if (saveTick >= 8 && mc.isPlaying && track?.isLiveStream != true) {
                         saveTick = 0
-                        preferencesRepository.saveLastPlayback(currentTrackFrom(mc)?.id, pos)
+                        preferencesRepository.saveLastPlayback(track?.id, pos)
                     }
                 }
                 delay(250L)
@@ -229,14 +258,16 @@ class PlaybackController(
         mc.setMediaItems(playableTracks.map { it.toMediaItem() }, safeIndex, 0L)
         mc.prepare()
         mc.play()
-        _playbackState.update { it.copy(errorMessage = null) }
+        _playbackState.update { it.copy(errorMessage = null, liveStreamMetadata = null) }
         syncStateFromPlayer(mc)
 
         val current = playableTracks[safeIndex]
         scope.launch {
             repository.saveQueue(playableTracks)
             repository.registerSongAndRecordPlay(current)
-            preferencesRepository.saveLastPlayback(current.id, 0L)
+            if (!current.isLiveStream) {
+                preferencesRepository.saveLastPlayback(current.id, 0L)
+            }
         }
         MusaWidgetUpdater.updateAllWidgets(
             context = context,
@@ -255,9 +286,7 @@ class PlaybackController(
             scope.launch { repository.scanLocalLibrary() }
             return
         }
-        if (track.sourceType == com.example.data.model.TrackSourceType.RADIO_LIVE ||
-            track.sourceType == com.example.data.model.TrackSourceType.FM_RADIO
-        ) {
+        if (track.sourceType == TrackSourceType.RADIO_LIVE) {
             playQueue(listOf(track), 0)
             return
         }
@@ -266,8 +295,7 @@ class PlaybackController(
             playQueue(queueTracks, existingIdx)
         } else {
             val updated = listOf(track) + queueTracks.filter {
-                it.sourceType != com.example.data.model.TrackSourceType.RADIO_LIVE &&
-                    it.sourceType != com.example.data.model.TrackSourceType.FM_RADIO
+                it.sourceType != TrackSourceType.RADIO_LIVE
             }
             playQueue(updated, 0)
         }
@@ -309,6 +337,8 @@ class PlaybackController(
 
     fun seekTo(positionMs: Long) {
         val mc = controller ?: return
+        val track = currentTrackFrom(mc)
+        if (track?.isLiveStream == true) return
         val duration = mc.duration.takeIf { it > 0L } ?: _playbackState.value.durationMs
         val target = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
         mc.seekTo(target)
@@ -409,8 +439,8 @@ class PlaybackController(
             val indicesToRemove = mutableListOf<Int>()
             queueTracks.forEachIndexed { idx, tr ->
                 val isLocalOrDownloaded =
-                    tr.sourceType == com.example.data.model.TrackSourceType.LOCAL ||
-                        tr.sourceType == com.example.data.model.TrackSourceType.DOWNLOADED
+                    tr.sourceType == TrackSourceType.LOCAL ||
+                        tr.sourceType == TrackSourceType.DOWNLOADED
                 if (isLocalOrDownloaded && tr.id !in byId) {
                     indicesToRemove += idx
                 }
@@ -440,7 +470,12 @@ class PlaybackController(
 
     private fun syncStateFromPlayer(mc: MediaController) {
         val track = currentTrackFrom(mc)
-        val dur = mc.duration.takeIf { it > 0L } ?: track?.durationMs ?: 0L
+        val dur = if (track?.isLiveStream == true) {
+            0L
+        } else {
+            mc.duration.takeIf { it > 0L } ?: track?.durationMs ?: 0L
+        }
+        val liveMeta = extractRealLiveStreamMetadata(track, mc.mediaMetadata)
         val repeat = when (mc.repeatMode) {
             Player.REPEAT_MODE_ALL -> RepeatModeState.ALL
             Player.REPEAT_MODE_ONE -> RepeatModeState.ONE
@@ -456,7 +491,8 @@ class PlaybackController(
                 positionMs = mc.currentPosition.coerceAtLeast(0L),
                 durationMs = dur,
                 shuffleEnabled = mc.shuffleModeEnabled,
-                repeatMode = repeat
+                repeatMode = repeat,
+                liveStreamMetadata = liveMeta
             )
         }
         audioEffectsManager.updatePlaybackStatus(
@@ -468,18 +504,62 @@ class PlaybackController(
             MusaWidgetUpdater.updateAllWidgets(
                 context = context,
                 title = track.title,
-                artist = track.artist,
+                artist = liveMeta ?: track.artist,
                 artworkUri = track.artworkUri,
                 isPlaying = mc.isPlaying
             )
         }
     }
 
+    companion object {
+        /**
+         * Extrae metadatos ICY/ID3 reales únicamente cuando el stream en vivo emite
+         * información distinta al título/artista estático de la emisora. Nunca inventa texto falso.
+         */
+        fun extractRealLiveStreamMetadata(track: Track?, mediaMetadata: MediaMetadata): String? {
+            if (track == null || !track.isLiveStream) return null
+
+            val rawTitle = mediaMetadata.title?.toString()?.trim().orEmpty()
+                .ifBlank { mediaMetadata.displayTitle?.toString()?.trim().orEmpty() }
+            val rawArtist = mediaMetadata.artist?.toString()?.trim().orEmpty()
+
+            val cleanTitle = rawTitle.takeIf {
+                it.isNotBlank() &&
+                    !it.equals(track.title, ignoreCase = true) &&
+                    !it.equals(track.remoteUrl ?: track.uri, ignoreCase = true) &&
+                    !it.equals("null", ignoreCase = true) &&
+                    !it.equals("unknown", ignoreCase = true)
+            }
+            val cleanArtist = rawArtist.takeIf {
+                it.isNotBlank() &&
+                    !it.equals(track.artist, ignoreCase = true) &&
+                    !it.equals("Radio Online", ignoreCase = true) &&
+                    !it.equals("null", ignoreCase = true) &&
+                    !it.equals("unknown", ignoreCase = true)
+            }
+
+            return when {
+                cleanArtist != null && cleanTitle != null -> {
+                    if (cleanTitle.contains(cleanArtist, ignoreCase = true)) {
+                        cleanTitle
+                    } else {
+                        "$cleanArtist - $cleanTitle"
+                    }
+                }
+                cleanTitle != null -> cleanTitle
+                cleanArtist != null -> cleanArtist
+                else -> null
+            }
+        }
+    }
+
     private fun Track.toMediaItem(): MediaItem {
-        val targetUri = if (isDownloaded && !localPath.isNullOrBlank()) {
-            Uri.parse("file://$localPath")
-        } else {
-            Uri.parse(uri)
+        val targetUri = when {
+            isDownloaded && !localPath.isNullOrBlank() -> Uri.fromFile(File(localPath))
+            !localPath.isNullOrBlank() && sourceType == TrackSourceType.LOCAL && uri.startsWith("/") ->
+                Uri.fromFile(File(localPath))
+            uri.startsWith("/") -> Uri.fromFile(File(uri))
+            else -> Uri.parse(uri)
         }
         val metadata = MediaMetadata.Builder()
             .setTitle(title)

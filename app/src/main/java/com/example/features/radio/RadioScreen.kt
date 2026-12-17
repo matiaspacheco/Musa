@@ -1,5 +1,7 @@
 package com.example.features.radio
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,52 +19,53 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AddLink
-import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SettingsInputAntenna
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,422 +83,644 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import com.example.R
-import com.example.data.model.FmBandRegion
-import com.example.data.model.FmHardwareAvailability
-import com.example.data.model.FmRadioUiState
 import com.example.data.model.OnlineTrackResult
+import com.example.data.model.PlaybackUiState
+import com.example.data.model.RadioCategory
+import com.example.data.model.RadioSearchFilter
 import com.example.data.model.RadioStation
 import com.example.ui.theme.MusaHeartAccent
 import com.example.ui.viewmodel.RadioSectionTab
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RadioScreen(
-    fmState: FmRadioUiState,
-    fmFavoriteStations: List<RadioStation>,
-    onlineStations: List<RadioStation>,
-    onlineSearchResults: List<OnlineTrackResult>,
+    selectedTab: RadioSectionTab,
+    searchFilter: RadioSearchFilter,
+    exploreResults: List<OnlineTrackResult>,
+    popularResults: List<OnlineTrackResult>,
+    recommendedResults: List<OnlineTrackResult>,
+    favoriteStations: List<RadioStation>,
+    recentStations: List<RadioStation>,
+    playbackState: PlaybackUiState,
     isRadioLoading: Boolean,
     radioError: String?,
+    isCustomRadioValidating: Boolean,
+    customRadioError: String?,
     onBack: () -> Unit,
-    onRefreshFmDiagnostics: () -> Unit,
-    onToggleFmPower: () -> Unit,
-    onTuneFmFrequency: (Int) -> Unit,
-    onStepFmFrequency: (Boolean) -> Unit,
-    onToggleFmScan: () -> Unit,
-    onToggleFmMute: () -> Unit,
-    onSelectFmBand: (FmBandRegion) -> Unit,
-    onSaveFmFavorite: (String?) -> Unit,
+    onSelectTab: (RadioSectionTab) -> Unit,
+    onUpdateFilter: (RadioSearchFilter, Boolean) -> Unit,
+    onSelectCategory: (RadioCategory?) -> Unit,
+    onClearFilters: () -> Unit,
+    onRefreshCurrentTab: () -> Unit,
+    onPlayOnlineRadioResult: (OnlineTrackResult) -> Unit,
+    onToggleOnlineResultFavorite: (OnlineTrackResult) -> Unit,
     onPlaySavedStation: (RadioStation) -> Unit,
     onToggleStationFavorite: (RadioStation) -> Unit,
     onDeleteSavedStation: (String) -> Unit,
-    onSearchOnlineRadios: (String) -> Unit,
-    onPlayOnlineRadioResult: (OnlineTrackResult) -> Unit,
-    onSaveOnlineRadioResult: (OnlineTrackResult) -> Unit,
-    onAddCustomOnlineRadio: (String, String, String) -> Unit
+    onTogglePlayPause: () -> Unit,
+    onExpandFullPlayer: () -> Unit,
+    onAddCustomOnlineRadio: (
+        name: String,
+        streamUrl: String,
+        country: String,
+        genre: String,
+        artworkUrl: String?,
+        onSuccess: () -> Unit
+    ) -> Unit,
+    onClearCustomRadioError: () -> Unit
 ) {
-    var selectedTab by rememberSaveable { mutableStateOf(RadioSectionTab.FM) }
-    var radioQuery by rememberSaveable { mutableStateOf("") }
+    var showFiltersPanel by rememberSaveable { mutableStateOf(false) }
     var showAddRadioDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(selectedTab) {
-        if (selectedTab == RadioSectionTab.ONLINE && onlineSearchResults.isEmpty() && !isRadioLoading) {
-            onSearchOnlineRadios(radioQuery)
+    var queryDraft by remember(searchFilter.query) { mutableStateOf(searchFilter.query) }
+    var countryDraft by remember(searchFilter.country) { mutableStateOf(searchFilter.country) }
+    var cityDraft by remember(searchFilter.city) { mutableStateOf(searchFilter.city) }
+    var genreDraft by remember(searchFilter.genre) { mutableStateOf(searchFilter.genre) }
+    var languageDraft by remember(searchFilter.language) { mutableStateOf(searchFilter.language) }
+
+    LaunchedEffect(Unit) {
+        if (selectedTab == RadioSectionTab.EXPLORE && exploreResults.isEmpty() && !isRadioLoading) {
+            onRefreshCurrentTab()
         }
     }
 
+    val favoriteIds = remember(favoriteStations) { favoriteStations.map { it.id }.toSet() }
+
     Scaffold(
         contentWindowInsets = WindowInsets.displayCutout,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 windowInsets = WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-                title = { Text("Radio") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                ),
+                title = {
+                    Text(
+                        text = "Radio Online",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("radio_back_button")
+                    ) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
                     }
                 },
                 actions = {
-                    if (selectedTab == RadioSectionTab.ONLINE) {
-                        IconButton(
-                            onClick = { showAddRadioDialog = true },
-                            modifier = Modifier.testTag("add_custom_radio_btn")
-                        ) {
-                            Icon(Icons.Rounded.AddLink, contentDescription = "Añadir emisora online")
-                        }
-                    } else {
-                        IconButton(
-                            onClick = onRefreshFmDiagnostics,
-                            modifier = Modifier.testTag("fm_refresh_diag_top_btn")
-                        ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Verificar hardware FM")
-                        }
+                    IconButton(
+                        onClick = { showFiltersPanel = !showFiltersPanel },
+                        modifier = Modifier.testTag("radio_filter_toggle_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Filtros avanzados",
+                            tint = if (showFiltersPanel || searchFilter.hasAnyFilter) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    IconButton(
+                        onClick = onRefreshCurrentTab,
+                        modifier = Modifier.testTag("radio_refresh_btn")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Actualizar emisoras")
+                    }
+                    IconButton(
+                        onClick = {
+                            onClearCustomRadioError()
+                            showAddRadioDialog = true
+                        },
+                        modifier = Modifier.testTag("add_custom_radio_btn")
+                    ) {
+                        Icon(Icons.Rounded.AddLink, contentDescription = "Agregar radio")
                     }
                 }
             )
         }
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
         ) {
-            TabRow(selectedTabIndex = selectedTab.ordinal) {
-                RadioSectionTab.entries.forEach { tab ->
-                    Tab(
-                        selected = selectedTab == tab,
-                        onClick = { selectedTab = tab },
-                        text = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.testTag("radio_tab_${tab.name.lowercase()}")
-                    )
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 640.dp)
+            ) {
+                // 1. Mini panel de Radio en Vivo activa (solo si hay una radio reproduciéndose)
+                val activeTrack = playbackState.currentTrack
+                if (activeTrack != null && activeTrack.isLiveStream) {
+                    item(key = "active_radio_banner") {
+                        val isFav = activeTrack.id in favoriteIds || activeTrack.isFavorite
+                        ActiveRadioPlayerCard(
+                            stationTitle = activeTrack.title,
+                            stationSubtitle = activeTrack.artist,
+                            artworkUri = activeTrack.artworkUri,
+                            isPlaying = playbackState.isPlaying,
+                            isBuffering = playbackState.isBuffering,
+                            liveIcyMetadata = playbackState.liveStreamMetadata,
+                            isFavorite = isFav,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onToggleFavorite = {
+                                val existing = favoriteStations.firstOrNull { it.id == activeTrack.id }
+                                    ?: recentStations.firstOrNull { it.id == activeTrack.id }
+                                if (existing != null) {
+                                    onToggleStationFavorite(existing)
+                                } else {
+                                    onToggleStationFavorite(
+                                        RadioStation(
+                                            id = activeTrack.id,
+                                            name = activeTrack.title,
+                                            subtitle = activeTrack.artist,
+                                            streamUrl = activeTrack.remoteUrl ?: activeTrack.uri,
+                                            artworkUrl = activeTrack.artworkUri,
+                                            formatLabel = activeTrack.mimeType,
+                                            isFavorite = isFav
+                                        )
+                                    )
+                                }
+                            },
+                            onExpand = onExpandFullPlayer
+                        )
+                    }
                 }
-            }
 
-            if (selectedTab == RadioSectionTab.FM) {
-                FmRadioTabContent(
-                    fmState = fmState,
-                    fmFavorites = fmFavoriteStations,
-                    onRefreshDiagnostics = onRefreshFmDiagnostics,
-                    onTogglePower = onToggleFmPower,
-                    onTuneFrequency = onTuneFmFrequency,
-                    onStepFrequency = onStepFmFrequency,
-                    onToggleScan = onToggleFmScan,
-                    onToggleMute = onToggleFmMute,
-                    onSelectBand = onSelectFmBand,
-                    onSaveFavorite = onSaveFmFavorite,
-                    onPlaySavedStation = onPlaySavedStation,
-                    onDeleteStation = onDeleteSavedStation,
-                    onSwitchToOnlineRadio = { selectedTab = RadioSectionTab.ONLINE }
-                )
-            } else {
-                OnlineRadioTabContent(
-                    query = radioQuery,
-                    onQueryChange = { radioQuery = it },
-                    savedStations = onlineStations,
-                    searchResults = onlineSearchResults,
-                    isLoading = isRadioLoading,
-                    errorMessage = radioError,
-                    onSearch = { onSearchOnlineRadios(radioQuery) },
-                    onPlaySavedStation = onPlaySavedStation,
-                    onToggleFavorite = onToggleStationFavorite,
-                    onDeleteStation = onDeleteSavedStation,
-                    onPlaySearchResult = onPlayOnlineRadioResult,
-                    onSaveSearchResult = onSaveOnlineRadioResult
-                )
+                // 2. Navegación limpia de secciones: Explorar, Populares, Recomendadas, Favoritas, Recientes
+                item(key = "radio_section_tabs") {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(RadioSectionTab.entries, key = { it.name }) { tab ->
+                            val selected = selectedTab == tab
+                            val badge = when (tab) {
+                                RadioSectionTab.FAVORITES -> favoriteStations.size.takeIf { it > 0 }
+                                RadioSectionTab.RECENTS -> recentStations.size.takeIf { it > 0 }
+                                else -> null
+                            }
+                            val label = if (badge != null) "${tab.label} ($badge)" else tab.label
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectTab(tab) },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    labelColor = MaterialTheme.colorScheme.onBackground
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                                ),
+                                modifier = Modifier.testTag("radio_tab_${tab.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                // 3. Barra de búsqueda + botón rápido "Agregar radio" + filtros avanzados (en Explorar o al abrir filtros)
+                if (selectedTab == RadioSectionTab.EXPLORE || showFiltersPanel) {
+                    item(key = "radio_search_bar") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = queryDraft,
+                                onValueChange = { queryDraft = it },
+                                placeholder = { Text("Buscar por nombre, país, ciudad o género...") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        onUpdateFilter(
+                                            searchFilter.copy(
+                                                query = queryDraft,
+                                                country = countryDraft,
+                                                city = cityDraft,
+                                                genre = genreDraft,
+                                                language = languageDraft
+                                            ),
+                                            true
+                                        )
+                                    }
+                                ),
+                                trailingIcon = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (queryDraft.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = {
+                                                    queryDraft = ""
+                                                    onUpdateFilter(searchFilter.copy(query = ""), true)
+                                                }
+                                            ) {
+                                                Icon(Icons.Rounded.Close, contentDescription = "Limpiar búsqueda")
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                onUpdateFilter(
+                                                    searchFilter.copy(
+                                                        query = queryDraft,
+                                                        country = countryDraft,
+                                                        city = cityDraft,
+                                                        genre = genreDraft,
+                                                        language = languageDraft
+                                                    ),
+                                                    true
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("radio_search_submit_btn")
+                                        ) {
+                                            Icon(Icons.Rounded.Search, contentDescription = "Buscar radios online")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("radio_online_search_input")
+                            )
+
+                            AnimatedVisibility(visible = showFiltersPanel) {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("radio_advanced_filters_panel")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "Filtros avanzados",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedTextField(
+                                                value = countryDraft,
+                                                onValueChange = { countryDraft = it },
+                                                label = { Text("País") },
+                                                placeholder = { Text("Argentina, España...") },
+                                                singleLine = true,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("radio_filter_country_input")
+                                            )
+                                            OutlinedTextField(
+                                                value = cityDraft,
+                                                onValueChange = { cityDraft = it },
+                                                label = { Text("Ciudad") },
+                                                placeholder = { Text("Buenos Aires...") },
+                                                singleLine = true,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("radio_filter_city_input")
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedTextField(
+                                                value = genreDraft,
+                                                onValueChange = { genreDraft = it },
+                                                label = { Text("Género / Tag") },
+                                                placeholder = { Text("rock, jazz, noticias...") },
+                                                singleLine = true,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("radio_filter_genre_input")
+                                            )
+                                            OutlinedTextField(
+                                                value = languageDraft,
+                                                onValueChange = { languageDraft = it },
+                                                label = { Text("Idioma") },
+                                                placeholder = { Text("spanish, english...") },
+                                                singleLine = true,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("radio_filter_language_input")
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    queryDraft = ""
+                                                    countryDraft = ""
+                                                    cityDraft = ""
+                                                    genreDraft = ""
+                                                    languageDraft = ""
+                                                    onClearFilters()
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("radio_filter_clear_btn")
+                                            ) {
+                                                Text("Limpiar")
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    onUpdateFilter(
+                                                        searchFilter.copy(
+                                                            query = queryDraft,
+                                                            country = countryDraft,
+                                                            city = cityDraft,
+                                                            genre = genreDraft,
+                                                            language = languageDraft
+                                                        ),
+                                                        true
+                                                    )
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("radio_filter_apply_btn")
+                                            ) {
+                                                Text("Aplicar")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. 15 Categorías sugeridas horizontales
+                    item(key = "radio_categories_row") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Categorías",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(RadioCategory.entries, key = { it.name }) { category ->
+                                    val selected = searchFilter.category == category
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onSelectCategory(category) },
+                                        label = { Text(category.label, maxLines = 1) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                            containerColor = MaterialTheme.colorScheme.surface,
+                                            labelColor = MaterialTheme.colorScheme.onBackground
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = selected,
+                                            borderColor = MaterialTheme.colorScheme.outline
+                                        ),
+                                        modifier = Modifier.testTag("radio_category_${category.name.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5. Contenido principal por sección
+                when (selectedTab) {
+                    RadioSectionTab.EXPLORE -> {
+                        remoteRadioListItems(
+                            sectionTitle = if (searchFilter.hasAnyFilter) {
+                                "Resultados de búsqueda (${exploreResults.size})"
+                            } else {
+                                "Explorar emisoras"
+                            },
+                            items = exploreResults,
+                            favoriteIds = favoriteIds,
+                            activeTrackId = activeTrack?.id,
+                            isBuffering = playbackState.isBuffering,
+                            isLoading = isRadioLoading,
+                            errorMessage = radioError,
+                            emptyMessage = "No se encontraron emisoras con esos filtros. Puedes ajustar la búsqueda o agregar una radio manual.",
+                            onRetry = onRefreshCurrentTab,
+                            onPlay = onPlayOnlineRadioResult,
+                            onToggleFavorite = onToggleOnlineResultFavorite,
+                            onAddCustomClick = {
+                                onClearCustomRadioError()
+                                showAddRadioDialog = true
+                            }
+                        )
+                    }
+
+                    RadioSectionTab.POPULAR -> {
+                        remoteRadioListItems(
+                            sectionTitle = "Emisoras populares (${popularResults.size})",
+                            items = popularResults,
+                            favoriteIds = favoriteIds,
+                            activeTrackId = activeTrack?.id,
+                            isBuffering = playbackState.isBuffering,
+                            isLoading = isRadioLoading,
+                            errorMessage = radioError,
+                            emptyMessage = "No hay emisoras populares cargadas todavía.",
+                            onRetry = onRefreshCurrentTab,
+                            onPlay = onPlayOnlineRadioResult,
+                            onToggleFavorite = onToggleOnlineResultFavorite,
+                            onAddCustomClick = {
+                                onClearCustomRadioError()
+                                showAddRadioDialog = true
+                            }
+                        )
+                    }
+
+                    RadioSectionTab.RECOMMENDED -> {
+                        remoteRadioListItems(
+                            sectionTitle = "Emisoras recomendadas (${recommendedResults.size})",
+                            items = recommendedResults,
+                            favoriteIds = favoriteIds,
+                            activeTrackId = activeTrack?.id,
+                            isBuffering = playbackState.isBuffering,
+                            isLoading = isRadioLoading,
+                            errorMessage = radioError,
+                            emptyMessage = "No hay emisoras recomendadas cargadas todavía.",
+                            onRetry = onRefreshCurrentTab,
+                            onPlay = onPlayOnlineRadioResult,
+                            onToggleFavorite = onToggleOnlineResultFavorite,
+                            onAddCustomClick = {
+                                onClearCustomRadioError()
+                                showAddRadioDialog = true
+                            }
+                        )
+                    }
+
+                    RadioSectionTab.FAVORITES -> {
+                        item(key = "fav_header") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Radios favoritas (${favoriteStations.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                TextButton(onClick = {
+                                    onClearCustomRadioError()
+                                    showAddRadioDialog = true
+                                }) {
+                                    Icon(Icons.Rounded.AddLink, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Agregar radio")
+                                }
+                            }
+                        }
+
+                        if (favoriteStations.isEmpty()) {
+                            item(key = "fav_empty") {
+                                EmptyRadioStateCard(
+                                    title = "Sin emisoras favoritas",
+                                    message = "Toca el corazón en cualquier radio o agrega una URL de streaming personalizada.",
+                                    actionLabel = "Agregar radio",
+                                    onAction = {
+                                        onClearCustomRadioError()
+                                        showAddRadioDialog = true
+                                    }
+                                )
+                            }
+                        } else {
+                            items(favoriteStations, key = { "fav_${it.id}" }) { station ->
+                                SavedRadioStationCard(
+                                    station = station,
+                                    isActive = activeTrack?.id == station.id,
+                                    onPlay = { onPlaySavedStation(station) },
+                                    onToggleFavorite = { onToggleStationFavorite(station) },
+                                    onDelete = { onDeleteSavedStation(station.id) }
+                                )
+                            }
+                        }
+                    }
+
+                    RadioSectionTab.RECENTS -> {
+                        item(key = "recents_header") {
+                            Text(
+                                text = "Escuchadas recientemente (${recentStations.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        if (recentStations.isEmpty()) {
+                            item(key = "recents_empty") {
+                                EmptyRadioStateCard(
+                                    title = "Sin historial reciente",
+                                    message = "Las radios online que escuches aparecerán aquí para volver a reproducirlas al instante.",
+                                    actionLabel = "Explorar radios",
+                                    onAction = { onSelectTab(RadioSectionTab.EXPLORE) }
+                                )
+                            }
+                        } else {
+                            items(recentStations, key = { "recent_${it.id}" }) { station ->
+                                SavedRadioStationCard(
+                                    station = station,
+                                    isActive = activeTrack?.id == station.id,
+                                    showHistoryHint = true,
+                                    onPlay = { onPlaySavedStation(station) },
+                                    onToggleFavorite = { onToggleStationFavorite(station) },
+                                    onDelete = { onDeleteSavedStation(station.id) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item(key = "radio_bottom_spacer") {
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
             }
         }
     }
 
     if (showAddRadioDialog) {
         AddCustomRadioDialog(
-            onDismiss = { showAddRadioDialog = false },
-            onConfirm = { name, subtitle, url ->
-                onAddCustomOnlineRadio(name, subtitle, url)
+            isValidating = isCustomRadioValidating,
+            serverError = customRadioError,
+            onClearError = onClearCustomRadioError,
+            onDismiss = {
+                onClearCustomRadioError()
                 showAddRadioDialog = false
+            },
+            onConfirm = { name, url, country, genre, logoUrl ->
+                onAddCustomOnlineRadio(name, url, country, genre, logoUrl) {
+                    showAddRadioDialog = false
+                }
             }
         )
     }
 }
 
-@Composable
-private fun FmRadioTabContent(
-    fmState: FmRadioUiState,
-    fmFavorites: List<RadioStation>,
-    onRefreshDiagnostics: () -> Unit,
-    onTogglePower: () -> Unit,
-    onTuneFrequency: (Int) -> Unit,
-    onStepFrequency: (Boolean) -> Unit,
-    onToggleScan: () -> Unit,
-    onToggleMute: () -> Unit,
-    onSelectBand: (FmBandRegion) -> Unit,
-    onSaveFavorite: (String?) -> Unit,
-    onPlaySavedStation: (RadioStation) -> Unit,
-    onDeleteStation: (String) -> Unit,
-    onSwitchToOnlineRadio: () -> Unit
+private fun androidx.compose.foundation.lazy.LazyListScope.remoteRadioListItems(
+    sectionTitle: String,
+    items: List<OnlineTrackResult>,
+    favoriteIds: Set<String>,
+    activeTrackId: String?,
+    isBuffering: Boolean,
+    isLoading: Boolean,
+    errorMessage: String?,
+    emptyMessage: String,
+    onRetry: () -> Unit,
+    onPlay: (OnlineTrackResult) -> Unit,
+    onToggleFavorite: (OnlineTrackResult) -> Unit,
+    onAddCustomClick: () -> Unit
 ) {
-    val diag = fmState.diagnostic
-    val currentFreqStr = fmState.selectedBand.formatMhz(fmState.currentFrequencyKhz)
-
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        // 1. Diagnóstico técnico honesto de hardware FM
-        item {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("fm_diagnostic_card")
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.SettingsInputAntenna,
-                            contentDescription = null,
-                            tint = if (diag.canTuneHardware) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = when (diag.availability) {
-                                    FmHardwareAvailability.AVAILABLE_READY -> "Sintonizador FM físico disponible"
-                                    FmHardwareAvailability.PERMISSION_RESTRICTED -> "Acceso FM restringido por Android"
-                                    FmHardwareAvailability.NO_ANTENNA_HEADSET -> "Conecta auriculares con cable (antena FM)"
-                                    FmHardwareAvailability.NO_HARDWARE_OR_FEATURE -> "Hardware FM no disponible en este equipo"
-                                    FmHardwareAvailability.RUNTIME_TUNER_UNAVAILABLE -> "Sintonizador FM no accesible"
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = diag.technicalDetail,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = onRefreshDiagnostics,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("fm_refresh_diag_button")
-                        ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Re-verificar", maxLines = 1)
-                        }
-                        if (!diag.canTuneHardware) {
-                            Button(
-                                onClick = onSwitchToOnlineRadio,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("fm_fallback_online_button")
-                            ) {
-                                Icon(Icons.Rounded.Radio, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Radio Online", maxLines = 1)
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = "Estado técnico: feature=${diag.hasBroadcastRadioFeature} • servicio=${diag.hasRadioSystemService} • permiso=${diag.hasBroadcastRadioPermission} • módulos=${diag.detectedModulesCount} • antena=${diag.isWiredAntennaConnected}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+    item(key = "header_$sectionTitle") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = sectionTitle,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
         }
+    }
 
-        // 2. Sintonizador FM real (Frecuencia MHz, Banda Argentina, Paso, Escaneo, Favorito)
-        item {
-            Card(
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+    when {
+        isLoading && items.isEmpty() -> {
+            item(key = "loading_$sectionTitle") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 36.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = if (fmState.isPoweredOn) "$currentFreqStr MHz" else "$currentFreqStr MHz (Apagada)",
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum",
-                                    fontSize = 30.sp
-                                ),
-                                modifier = Modifier.testTag("fm_frequency_text")
-                            )
-                            Text(
-                                text = fmState.stationName
-                                    ?: if (fmState.isPoweredOn) "Sin datos RDS" else "Banda FM Argentina",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        Row {
-                            IconButton(
-                                onClick = { onSaveFavorite(fmState.stationName) },
-                                modifier = Modifier.testTag("fm_save_favorite_button")
-                            ) {
-                                val isSaved = fmFavorites.any { it.frequencyKhz == fmState.currentFrequencyKhz }
-                                Icon(
-                                    imageVector = if (isSaved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                    contentDescription = "Guardar emisora FM",
-                                    tint = if (isSaved) MusaHeartAccent else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            IconButton(
-                                onClick = onToggleMute,
-                                enabled = fmState.isPoweredOn,
-                                modifier = Modifier.testTag("fm_mute_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (fmState.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                    contentDescription = if (fmState.isMuted) "Activar sonido" else "Silenciar"
-                                )
-                            }
-                        }
-                    }
-
-                    if (fmState.signalQualityPercent != null) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = "Señal: ${fmState.signalQualityPercent}% ${if (fmState.isStereo) "• Estéreo" else ""}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            LinearProgressIndicator(
-                                progress = { (fmState.signalQualityPercent / 100f).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = { onStepFrequency(false) },
-                            modifier = Modifier.testTag("fm_step_prev_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Frecuencia anterior")
-                        }
-
-                        Slider(
-                            value = fmState.currentFrequencyKhz.toFloat(),
-                            onValueChange = { onTuneFrequency(it.roundToInt()) },
-                            valueRange = fmState.selectedBand.minFreqKhz.toFloat()..fmState.selectedBand.maxFreqKhz.toFloat(),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("fm_frequency_slider")
-                        )
-
-                        IconButton(
-                            onClick = { onStepFrequency(true) },
-                            modifier = Modifier.testTag("fm_step_next_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Frecuencia siguiente")
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = if (fmState.isPoweredOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            IconButton(
-                                onClick = onTogglePower,
-                                modifier = Modifier.testTag("fm_power_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PowerSettingsNew,
-                                    contentDescription = if (fmState.isPoweredOn) "Apagar FM" else "Encender FM",
-                                    tint = if (fmState.isPoweredOn) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        OutlinedButton(
-                            onClick = onToggleScan,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("fm_scan_button")
-                        ) {
-                            Text(if (fmState.isScanning) "Detener escaneo" else "Escaneo automático")
-                        }
-                    }
-
-                    // Selección de banda / paso (Argentina 100 / 200 kHz)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FmBandRegion.entries.forEach { band ->
-                            FilterChip(
-                                selected = fmState.selectedBand == band,
-                                onClick = { onSelectBand(band) },
-                                label = {
-                                    Text(
-                                        text = if (band == FmBandRegion.ARGENTINA_100KHZ) {
-                                            "AR 100 kHz"
-                                        } else {
-                                            "AR 200 kHz"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                }
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Headphones,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = if (diag.isWiredAntennaConnected) {
-                                "Antena con cable detectada"
-                            } else {
-                                "Antena con cable no detectada (los auriculares con cable suelen ser requeridos para FM)"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "Buscando emisoras online...",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -503,47 +728,37 @@ private fun FmRadioTabContent(
             }
         }
 
-        if (fmState.discoveredStations.isNotEmpty()) {
-            item {
-                Text(
-                    text = "Emisoras FM detectadas (${fmState.discoveredStations.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            items(fmState.discoveredStations, key = { "scan_${it.id}" }) { station ->
-                SavedRadioStationCard(
-                    station = station,
-                    onPlay = { onPlaySavedStation(station) },
-                    onToggleFavorite = {},
-                    onDelete = null
+        errorMessage != null && items.isEmpty() -> {
+            item(key = "error_$sectionTitle") {
+                EmptyRadioStateCard(
+                    title = "No se pudo conectar",
+                    message = errorMessage,
+                    actionLabel = "Reintentar",
+                    onAction = onRetry
                 )
             }
         }
 
-        item {
-            Text(
-                text = "Emisoras FM guardadas (${fmFavorites.size})",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        if (fmFavorites.isEmpty()) {
-            item {
-                Text(
-                    text = "No tienes frecuencias FM guardadas aún. Toca el corazón para guardar una frecuencia.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+        items.isEmpty() -> {
+            item(key = "empty_$sectionTitle") {
+                EmptyRadioStateCard(
+                    title = "Sin resultados",
+                    message = emptyMessage,
+                    actionLabel = "Agregar radio",
+                    onAction = onAddCustomClick
                 )
             }
-        } else {
-            items(fmFavorites, key = { it.id }) { station ->
-                SavedRadioStationCard(
-                    station = station,
-                    onPlay = { onPlaySavedStation(station) },
-                    onToggleFavorite = null,
-                    onDelete = { onDeleteStation(station.id) }
+        }
+
+        else -> {
+            items(items, key = { it.id }) { item ->
+                OnlineRadioResultCard(
+                    item = item,
+                    isActive = activeTrackId == item.id,
+                    isBuffering = activeTrackId == item.id && isBuffering,
+                    isFavorite = item.id in favoriteIds,
+                    onPlay = { onPlay(item) },
+                    onToggleFavorite = { onToggleFavorite(item) }
                 )
             }
         }
@@ -551,116 +766,143 @@ private fun FmRadioTabContent(
 }
 
 @Composable
-private fun OnlineRadioTabContent(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    savedStations: List<RadioStation>,
-    searchResults: List<OnlineTrackResult>,
-    isLoading: Boolean,
-    errorMessage: String?,
-    onSearch: () -> Unit,
-    onPlaySavedStation: (RadioStation) -> Unit,
-    onToggleFavorite: (RadioStation) -> Unit,
-    onDeleteStation: (String) -> Unit,
-    onPlaySearchResult: (OnlineTrackResult) -> Unit,
-    onSaveSearchResult: (OnlineTrackResult) -> Unit
+private fun ActiveRadioPlayerCard(
+    stationTitle: String,
+    stationSubtitle: String,
+    artworkUri: String?,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    liveIcyMetadata: String?,
+    isFavorite: Boolean,
+    onTogglePlayPause: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onExpand: () -> Unit
 ) {
-    val savedIds = remember(savedStations) { savedStations.map { it.id }.toSet() }
-
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxSize()
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("active_radio_player_card")
     ) {
-        item {
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                placeholder = { Text("Buscar radios online (Argentina, rock, jazz...)") },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                trailingIcon = {
-                    IconButton(onClick = onSearch) {
-                        Icon(Icons.Rounded.Search, contentDescription = "Buscar radios")
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("radio_online_search_input")
-            )
-        }
-
-        if (savedStations.isNotEmpty()) {
-            item {
-                Text(
-                    text = "Mis radios guardadas (${savedStations.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioStationArtwork(
+                    artworkUrl = artworkUri,
+                    contentDescription = stationTitle,
+                    modifier = Modifier.size(54.dp)
                 )
-            }
-            items(savedStations, key = { "saved_${it.id}" }) { station ->
-                SavedRadioStationCard(
-                    station = station,
-                    onPlay = { onPlaySavedStation(station) },
-                    onToggleFavorite = { onToggleFavorite(station) },
-                    onDelete = { onDeleteStation(station.id) }
-                )
-            }
-        }
-
-        item {
-            Text(
-                text = "Explorar radios online",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        when {
-            isLoading -> {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 32.dp),
-                        contentAlignment = Alignment.Center
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        CircularProgressIndicator()
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Text(
+                                text = when {
+                                    isBuffering -> "CONECTANDO"
+                                    isPlaying -> "EN VIVO"
+                                    else -> "PAUSADA"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
                     }
-                }
-            }
-            errorMessage != null -> {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(errorMessage, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(onClick = onSearch) { Text("Reintentar") }
-                    }
-                }
-            }
-            searchResults.isEmpty() -> {
-                item {
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "No se encontraron emisoras con esa búsqueda.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = stationTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = stationSubtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-            }
-            else -> {
-                items(searchResults, key = { it.id }) { item ->
-                    OnlineRadioResultCard(
-                        item = item,
-                        isSaved = item.id in savedIds,
-                        onPlay = { onPlaySearchResult(item) },
-                        onSave = { onSaveSearchResult(item) }
+
+                IconButton(onClick = onToggleFavorite) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = "Favorita",
+                        tint = if (isFavorite) MusaHeartAccent else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    IconButton(
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier.testTag("active_radio_play_pause_btn")
+                    ) {
+                        if (isBuffering) {
+                            CircularProgressIndicator(
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Pausar radio" else "Reproducir radio",
+                                tint = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = onExpand,
+                    modifier = Modifier.testTag("active_radio_expand_btn")
+                ) {
+                    Icon(Icons.Rounded.OpenInFull, contentDescription = "Abrir reproductor")
+                }
+            }
+
+            if (!liveIcyMetadata.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Sonando: $liveIcyMetadata",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("active_radio_icy_text")
+                        )
+                    }
                 }
             }
         }
@@ -670,14 +912,23 @@ private fun OnlineRadioTabContent(
 @Composable
 private fun SavedRadioStationCard(
     station: RadioStation,
+    isActive: Boolean,
+    showHistoryHint: Boolean = false,
     onPlay: () -> Unit,
-    onToggleFavorite: (() -> Unit)?,
-    onDelete: (() -> Unit)?
+    onToggleFavorite: () -> Unit,
+    onDelete: () -> Unit
 ) {
     Card(
         onClick = onPlay,
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isActive) {
+                MaterialTheme.colorScheme.surface
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant
+            }
+        ),
+        border = if (isActive) BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("radio_station_card_${station.id}")
@@ -686,19 +937,50 @@ private fun SavedRadioStationCard(
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Rounded.Radio, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            RadioStationArtwork(
+                artworkUrl = station.artworkUrl,
+                contentDescription = station.name,
+                modifier = Modifier.size(48.dp)
+            )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (station.frequencyKhz > 0) "${station.name} (${station.frequencyLabel})" else station.name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (station.subtitle.isNotBlank()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = station.subtitle,
+                        text = station.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (station.isCustom) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.background
+                        ) {
+                            Text(
+                                text = "Manual",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                val meta = station.metadataSummary.ifBlank { station.subtitle.ifBlank { "Radio Online" } }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (showHistoryHint) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = meta,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -707,21 +989,17 @@ private fun SavedRadioStationCard(
                 }
             }
             IconButton(onClick = onPlay) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = "Sintonizar")
+                Icon(Icons.Rounded.PlayArrow, contentDescription = "Escuchar")
             }
-            if (onToggleFavorite != null) {
-                IconButton(onClick = onToggleFavorite) {
-                    Icon(
-                        imageVector = if (station.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = "Favorita",
-                        tint = if (station.isFavorite) MusaHeartAccent else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+            IconButton(onClick = onToggleFavorite) {
+                Icon(
+                    imageVector = if (station.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = "Favorita",
+                    tint = if (station.isFavorite) MusaHeartAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            if (onDelete != null) {
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Eliminar emisora")
-                }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Eliminar emisora")
             }
         }
     }
@@ -730,69 +1008,96 @@ private fun SavedRadioStationCard(
 @Composable
 private fun OnlineRadioResultCard(
     item: OnlineTrackResult,
-    isSaved: Boolean,
+    isActive: Boolean,
+    isBuffering: Boolean,
+    isFavorite: Boolean,
     onPlay: () -> Unit,
-    onSave: () -> Unit
+    onToggleFavorite: () -> Unit
 ) {
     Card(
         onClick = onPlay,
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isActive) {
+                MaterialTheme.colorScheme.surface
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant
+            }
+        ),
+        border = if (isActive) BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary) else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("radio_result_card_${item.id}")
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (!item.artworkUrl.isNullOrBlank()) {
-                SubcomposeAsyncImage(
-                    model = item.artworkUrl,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp)),
-                    error = {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_default_cover),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.Radio, contentDescription = null)
-                }
-            }
+            RadioStationArtwork(
+                artworkUrl = item.artworkUrl,
+                contentDescription = item.title,
+                modifier = Modifier.size(50.dp)
+            )
 
             Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                Text(item.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    text = "${item.artist} • ${item.formatLabel}",
+                    text = item.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitle = buildString {
+                    append(item.artist)
+                    if (item.formatLabel.isNotBlank()) {
+                        append(" • ")
+                        append(item.formatLabel)
+                    }
+                }
+                Text(
+                    text = subtitle,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (item.language.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Public,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = item.language,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
 
             IconButton(onClick = onPlay) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = "Escuchar radio")
+                if (isBuffering) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                } else {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Escuchar radio")
+                }
             }
-            IconButton(onClick = onSave) {
+            IconButton(onClick = onToggleFavorite) {
                 Icon(
-                    imageVector = if (isSaved) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
-                    contentDescription = "Guardar emisora",
-                    tint = if (isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = "Guardar en favoritas",
+                    tint = if (isFavorite) MusaHeartAccent else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -800,50 +1105,222 @@ private fun OnlineRadioResultCard(
 }
 
 @Composable
+private fun RadioStationArtwork(
+    artworkUrl: String?,
+    contentDescription: String,
+    modifier: Modifier = Modifier
+) {
+    if (!artworkUrl.isNullOrBlank()) {
+        SubcomposeAsyncImage(
+            model = artworkUrl,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier.clip(RoundedCornerShape(14.dp)),
+            error = {
+                RadioFallbackBox(modifier = Modifier.fillMaxSize())
+            },
+            loading = {
+                RadioFallbackBox(modifier = Modifier.fillMaxSize())
+            }
+        )
+    } else {
+        RadioFallbackBox(modifier = modifier.clip(RoundedCornerShape(14.dp)))
+    }
+}
+
+@Composable
+private fun RadioFallbackBox(modifier: Modifier = Modifier) {
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            Image(
+                painter = painterResource(id = R.drawable.img_default_cover),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = 0.25f,
+                modifier = Modifier.fillMaxSize()
+            )
+            Icon(
+                imageVector = Icons.Rounded.Radio,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyRadioStateCard(
+    title: String,
+    message: String,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Radio,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(34.dp)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Button(
+                onClick = onAction,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
+            ) {
+                Text(actionLabel)
+            }
+        }
+    }
+}
+
+@Composable
 private fun AddCustomRadioDialog(
+    isValidating: Boolean,
+    serverError: String?,
+    onClearError: () -> Unit,
     onDismiss: () -> Unit,
-    onConfirm: (String, String, String) -> Unit
+    onConfirm: (name: String, url: String, country: String, genre: String, logoUrl: String?) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
-    var subtitle by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
+    var country by remember { mutableStateOf("") }
+    var genre by remember { mutableStateOf("") }
+    var logoUrl by remember { mutableStateOf("") }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Agregar radio online") },
+        onDismissRequest = { if (!isValidating) onDismiss() },
+        title = { Text("Agregar radio") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Nombre de la emisora") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = subtitle,
-                    onValueChange = { subtitle = it },
-                    label = { Text("País o género (opcional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_radio_name_input")
                 )
                 OutlinedTextField(
                     value = url,
-                    onValueChange = { url = it },
-                    label = { Text("URL HTTP/HTTPS de stream") },
+                    onValueChange = {
+                        url = it
+                        onClearError()
+                    },
+                    label = { Text("URL de streaming (http/https)") },
+                    placeholder = { Text("https://servidor.com:8000/stream") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    isError = serverError != null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_radio_url_input")
                 )
+                OutlinedTextField(
+                    value = country,
+                    onValueChange = { country = it },
+                    label = { Text("País (opcional)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_radio_country_input")
+                )
+                OutlinedTextField(
+                    value = genre,
+                    onValueChange = { genre = it },
+                    label = { Text("Género (opcional)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_radio_genre_input")
+                )
+                OutlinedTextField(
+                    value = logoUrl,
+                    onValueChange = { logoUrl = it },
+                    label = { Text("URL de logo (opcional)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_radio_logo_input")
+                )
+                if (!serverError.isNullOrBlank()) {
+                    Text(
+                        text = serverError,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("custom_radio_error_text")
+                    )
+                }
+                if (isValidating) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "Verificando stream de audio...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(name, subtitle, url) },
-                enabled = url.startsWith("http://") || url.startsWith("https://")
-            ) { Text("Guardar y escuchar") }
+                onClick = {
+                    onConfirm(
+                        name,
+                        url,
+                        country,
+                        genre,
+                        logoUrl.takeIf { it.isNotBlank() }
+                    )
+                },
+                enabled = url.isNotBlank() && !isValidating,
+                modifier = Modifier.testTag("custom_radio_submit_btn")
+            ) {
+                Text("Guardar y escuchar")
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
-        }
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isValidating
+            ) {
+                Text("Cancelar")
+            }
+        },
+        modifier = Modifier.testTag("add_custom_radio_dialog")
     )
 }

@@ -146,9 +146,8 @@ fun MusaAppRoot(
     val allSongs by viewModel.allSongs.collectAsStateWithLifecycle()
     val onlineLibrarySongs by viewModel.onlineLibrarySongs.collectAsStateWithLifecycle()
     val allAvailableMusicSongs by viewModel.allAvailableMusicSongs.collectAsStateWithLifecycle()
-    val onlineRadioStations by viewModel.onlineRadioStations.collectAsStateWithLifecycle()
-    val fmRadioStations by viewModel.fmRadioStations.collectAsStateWithLifecycle()
-    val fmRadioState by viewModel.fmRadioState.collectAsStateWithLifecycle()
+    val favoriteRadioStations by viewModel.favoriteRadioStations.collectAsStateWithLifecycle()
+    val recentRadioStations by viewModel.recentRadioStations.collectAsStateWithLifecycle()
     val filteredSongs by viewModel.filteredSongs.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
     val recentlyPlayed by viewModel.recentlyPlayed.collectAsStateWithLifecycle()
@@ -168,9 +167,15 @@ fun MusaAppRoot(
     val onlineResults by viewModel.onlineResults.collectAsStateWithLifecycle()
     val onlineLoading by viewModel.onlineLoading.collectAsStateWithLifecycle()
     val onlineError by viewModel.onlineError.collectAsStateWithLifecycle()
+    val radioSectionTab by viewModel.radioSectionTab.collectAsStateWithLifecycle()
+    val radioSearchFilter by viewModel.radioSearchFilter.collectAsStateWithLifecycle()
     val radioSearchResults by viewModel.radioSearchResults.collectAsStateWithLifecycle()
+    val popularRadios by viewModel.popularRadios.collectAsStateWithLifecycle()
+    val recommendedRadios by viewModel.recommendedRadios.collectAsStateWithLifecycle()
     val radioLoading by viewModel.radioLoading.collectAsStateWithLifecycle()
     val radioError by viewModel.radioError.collectAsStateWithLifecycle()
+    val customRadioValidating by viewModel.customRadioValidating.collectAsStateWithLifecycle()
+    val customRadioError by viewModel.customRadioError.collectAsStateWithLifecycle()
 
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
@@ -279,12 +284,6 @@ fun MusaAppRoot(
         playbackState.errorMessage?.let { err ->
             snackbarHostState.showSnackbar(err)
             viewModel.clearPlaybackError()
-        }
-    }
-    LaunchedEffect(fmRadioState.statusMessage) {
-        fmRadioState.statusMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
-            viewModel.clearFmStatusMessage()
         }
     }
 
@@ -457,39 +456,64 @@ fun MusaAppRoot(
 
                                 composable(MusaRoutes.RADIO) {
                                     RadioScreen(
-                                        fmState = fmRadioState,
-                                        fmFavoriteStations = fmRadioStations,
-                                        onlineStations = onlineRadioStations,
-                                        onlineSearchResults = radioSearchResults,
+                                        selectedTab = radioSectionTab,
+                                        searchFilter = radioSearchFilter,
+                                        exploreResults = radioSearchResults,
+                                        popularResults = popularRadios,
+                                        recommendedResults = recommendedRadios,
+                                        favoriteStations = favoriteRadioStations,
+                                        recentStations = recentRadioStations,
+                                        playbackState = playbackState,
                                         isRadioLoading = radioLoading,
                                         radioError = radioError,
+                                        isCustomRadioValidating = customRadioValidating,
+                                        customRadioError = customRadioError,
                                         onBack = { navController.popBackStack() },
-                                        onRefreshFmDiagnostics = viewModel::refreshFmDiagnostics,
-                                        onToggleFmPower = viewModel::toggleFmPower,
-                                        onTuneFmFrequency = viewModel::tuneFmFrequency,
-                                        onStepFmFrequency = viewModel::stepFmFrequency,
-                                        onToggleFmScan = { viewModel.toggleFmScan(true) },
-                                        onToggleFmMute = viewModel::toggleFmMute,
-                                        onSelectFmBand = viewModel::setFmBandRegion,
-                                        onSaveFmFavorite = viewModel::saveCurrentFmAsFavorite,
-                                        onPlaySavedStation = { station ->
-                                            viewModel.playSavedRadioStation(station)
-                                            if (station.kind == com.example.data.model.RadioKind.ONLINE) {
-                                                navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
+                                        onSelectTab = viewModel::selectRadioSectionTab,
+                                        onUpdateFilter = viewModel::updateRadioFilter,
+                                        onSelectCategory = viewModel::selectRadioCategory,
+                                        onClearFilters = viewModel::clearRadioFilters,
+                                        onRefreshCurrentTab = {
+                                            when (radioSectionTab) {
+                                                com.example.ui.viewmodel.RadioSectionTab.EXPLORE ->
+                                                    viewModel.searchOnlineRadios(radioSearchFilter)
+                                                com.example.ui.viewmodel.RadioSectionTab.POPULAR ->
+                                                    viewModel.loadPopularRadios(force = true)
+                                                com.example.ui.viewmodel.RadioSectionTab.RECOMMENDED ->
+                                                    viewModel.loadRecommendedRadios(force = true)
+                                                else -> Unit
                                             }
                                         },
-                                        onToggleStationFavorite = viewModel::toggleRadioStationFavorite,
-                                        onDeleteSavedStation = viewModel::deleteRadioStation,
-                                        onSearchOnlineRadios = viewModel::searchOnlineRadios,
                                         onPlayOnlineRadioResult = { item ->
                                             viewModel.playOnlineRadioResult(item)
                                             navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
                                         },
-                                        onSaveOnlineRadioResult = viewModel::saveOnlineRadioResult,
-                                        onAddCustomOnlineRadio = { name, sub, url ->
-                                            viewModel.addCustomOnlineRadio(name, sub, url, playNow = true)
+                                        onToggleOnlineResultFavorite = viewModel::toggleOnlineRadioFavorite,
+                                        onPlaySavedStation = { station ->
+                                            viewModel.playSavedRadioStation(station)
                                             navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
-                                        }
+                                        },
+                                        onToggleStationFavorite = viewModel::toggleRadioStationFavorite,
+                                        onDeleteSavedStation = viewModel::deleteRadioStation,
+                                        onTogglePlayPause = viewModel::togglePlayPause,
+                                        onExpandFullPlayer = {
+                                            navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
+                                        },
+                                        onAddCustomOnlineRadio = { name, url, country, genre, artUrl, onSuccess ->
+                                            viewModel.addCustomOnlineRadio(
+                                                name = name,
+                                                streamUrl = url,
+                                                country = country,
+                                                genre = genre,
+                                                artworkUrl = artUrl,
+                                                playNow = true,
+                                                onSuccess = {
+                                                    onSuccess()
+                                                    navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
+                                                }
+                                            )
+                                        },
+                                        onClearCustomRadioError = viewModel::clearCustomRadioError
                                     )
                                 }
 

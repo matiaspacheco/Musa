@@ -24,13 +24,16 @@ import com.example.core.prefs.UserPreferences
 import com.example.core.prefs.UserPreferencesRepository
 import com.example.data.model.EqualizerPresets
 import com.example.data.model.EqualizerUiState
+import com.example.data.model.PlaybackUiState
 import com.example.data.model.Track
 import com.example.data.model.TrackSourceType
 import com.example.features.equalizer.EqualizerScreen
+import com.example.features.player.FullPlayerScreen
 import com.example.service.MusaAudioEffectsManager
 import com.example.service.MusaEqualizerAudioProcessor
 import com.example.service.MusaSessionPlayer
 import com.example.service.MusaSpectrumBufferSink
+import com.example.service.PlaybackController
 import com.example.ui.theme.MusaTheme
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -38,6 +41,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -281,6 +285,147 @@ class MediaSessionAndEqualizerTest {
 
     @OptIn(UnstableApi::class)
     @Test
+    fun `real ExoPlayer local MP3 exposes platform MediaMetadata duration and PlaybackState seek bar actions`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val mp3File = java.io.File(context.cacheDir, "diag_local_test.mp3")
+        // Synthesize 150 valid MPEG-1 Layer III frames (128 kbps, 44100 Hz, 417 bytes/frame -> ~3918 ms)
+        java.io.FileOutputStream(mp3File).use { fos ->
+            val frame = ByteArray(417)
+            frame[0] = 0xFF.toByte()
+            frame[1] = 0xFB.toByte()
+            frame[2] = 0x90.toByte()
+            frame[3] = 0x00.toByte()
+            repeat(150) { fos.write(frame) }
+        }
+
+        val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+        val exoPlayer = androidx.media3.exoplayer.ExoPlayer.Builder(context)
+            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context, extractorsFactory))
+            .build()
+        val sessionPlayer = MusaSessionPlayer(exoPlayer)
+        val session = MediaSession.Builder(context, sessionPlayer)
+            .setId("real_local_mp3_${UUID.randomUUID()}")
+            .build()
+        val notificationProvider = androidx.media3.session.DefaultMediaNotificationProvider.Builder(context)
+            .setChannelId("musa_playback_channel")
+            .setNotificationId(1001)
+            .build()
+
+        try {
+            val trackItem = MediaItem.Builder()
+                .setMediaId("local_diag_1")
+                .setUri(android.net.Uri.fromFile(mp3File))
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle("Local MP3 Test")
+                        .setArtist("Local Artist")
+                        .setAlbumTitle("Local Album")
+                        .setIsPlayable(true)
+                        // Intentionally omit durationMs to test ExoPlayer-resolved duration as well!
+                        .build()
+                )
+                .build()
+
+            exoPlayer.setMediaItems(listOf(trackItem), 0, 0L)
+            exoPlayer.prepare()
+            exoPlayer.play()
+
+            // Pump looper + short waits until ExoPlayer reaches STATE_READY or timeout
+            val deadline = System.currentTimeMillis() + 5000L
+            while (exoPlayer.playbackState != Player.STATE_READY && System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(25))
+                Thread.sleep(15)
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+
+            val media3Future = MediaController.Builder(context, session.token).buildAsync()
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+            val media3Controller = media3Future.get()
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+
+            try {
+                assertEquals(Player.STATE_READY, exoPlayer.playbackState)
+                assertTrue("Expected resolved ExoPlayer/SessionPlayer duration > 0, got ${sessionPlayer.duration}", sessionPlayer.duration > 2000L)
+                assertTrue("Expected Media3 MediaController duration > 0, got ${media3Controller.duration}", media3Controller.duration > 2000L)
+                assertTrue(
+                    "Expected Media3 MediaController metadata.durationMs > 0, got ${media3Controller.mediaMetadata.durationMs}",
+                    (media3Controller.mediaMetadata.durationMs ?: 0L) > 2000L
+                )
+                assertTrue("Expected COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM", media3Controller.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))
+                assertTrue("Expected isCurrentMediaItemSeekable=true", media3Controller.isCurrentMediaItemSeekable)
+                assertEquals("Local MP3 Test", media3Controller.mediaMetadata.title?.toString())
+                assertTrue("Expected isPlaying=true", media3Controller.isPlaying)
+                assertEquals(1.0f, media3Controller.playbackParameters.speed, 0.01f)
+
+                // Verify notification builds cleanly with MediaStyle
+                val actionFactory = object : androidx.media3.session.MediaNotification.ActionFactory {
+                    override fun createMediaAction(
+                        mediaSession: MediaSession,
+                        icon: androidx.core.graphics.drawable.IconCompat,
+                        title: CharSequence,
+                        command: Int
+                    ) = androidx.core.app.NotificationCompat.Action(0, title, null)
+
+                    override fun createCustomAction(
+                        mediaSession: MediaSession,
+                        icon: androidx.core.graphics.drawable.IconCompat,
+                        title: CharSequence,
+                        customAction: String,
+                        extras: android.os.Bundle
+                    ) = androidx.core.app.NotificationCompat.Action(0, title, null)
+
+                    override fun createCustomActionFromCustomCommandButton(
+                        mediaSession: MediaSession,
+                        customCommandButton: androidx.media3.session.CommandButton
+                    ) = androidx.core.app.NotificationCompat.Action(0, customCommandButton.displayName, null)
+
+                    override fun createMediaActionPendingIntent(
+                        mediaSession: MediaSession,
+                        command: Long
+                    ): android.app.PendingIntent {
+                        return android.app.PendingIntent.getActivity(
+                            context,
+                            0,
+                            android.content.Intent(),
+                            android.app.PendingIntent.FLAG_IMMUTABLE
+                        )
+                    }
+                }
+                val mediaNotification = notificationProvider.createNotification(
+                    session,
+                    com.google.common.collect.ImmutableList.of(),
+                    actionFactory
+                ) {}
+                assertNotNull(mediaNotification.notification)
+
+                // Verify seekTo via MediaController
+                media3Controller.seekTo(1500L)
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+                assertTrue("Expected position after seekTo >= 1000ms, got ${exoPlayer.currentPosition}", exoPlayer.currentPosition >= 1000L)
+
+                // Verify pause & resume via MediaController
+                media3Controller.pause()
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+                assertFalse(exoPlayer.isPlaying)
+                assertFalse(media3Controller.isPlaying)
+
+                media3Controller.play()
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+                assertTrue(exoPlayer.isPlaying)
+                assertTrue(media3Controller.isPlaying)
+            } finally {
+                media3Controller.release()
+            }
+        } finally {
+            exoPlayer.release()
+            session.release()
+            mp3File.delete()
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
     fun `equalizerScreen displays 10 bands, 10 presets, visualizer, reset and save custom actions`() {
         var toggled: Boolean? = null
         var selectedPreset: String? = null
@@ -345,6 +490,104 @@ class MediaSessionAndEqualizerTest {
         assertTrue(resetClicked)
         assertTrue(saveClicked)
         assertEquals(false, toggled)
+    }
+
+    @Test
+    fun `extractRealLiveStreamMetadata never invents placeholder metadata and emits only genuine stream tags`() {
+        val radioTrack = Track(
+            id = "radio_station_icy",
+            uri = "https://stream.example.org/live.mp3",
+            remoteUrl = "https://stream.example.org/live.mp3",
+            title = "Estación Horizonte",
+            artist = "Argentina · Pop",
+            album = "Radio Online",
+            durationMs = 0L,
+            sourceType = TrackSourceType.RADIO_LIVE
+        )
+        val localTrack = radioTrack.copy(
+            id = "local_song",
+            sourceType = TrackSourceType.LOCAL,
+            durationMs = 180_000L
+        )
+
+        val realIcy = MediaMetadata.Builder()
+            .setTitle("Clocks")
+            .setArtist("Coldplay")
+            .build()
+        val stationEcho = MediaMetadata.Builder()
+            .setTitle("Estación Horizonte")
+            .setArtist("Radio Online")
+            .build()
+        val unknownTag = MediaMetadata.Builder()
+            .setTitle("unknown")
+            .setArtist("null")
+            .build()
+
+        // Non-live track never returns live ICY overlay
+        assertEquals(null, PlaybackController.extractRealLiveStreamMetadata(localTrack, realIcy))
+        // Echoed station title/artist or placeholder tags -> null (no fabricated metadata)
+        assertEquals(null, PlaybackController.extractRealLiveStreamMetadata(radioTrack, stationEcho))
+        assertEquals(null, PlaybackController.extractRealLiveStreamMetadata(radioTrack, unknownTag))
+        // Genuine ICY metadata -> formatted "Artist - Title"
+        assertEquals("Coldplay - Clocks", PlaybackController.extractRealLiveStreamMetadata(radioTrack, realIcy))
+    }
+
+    @Test
+    fun `fullPlayerScreen displays CONECTANDO, EN VIVO, and conditional real ICY metadata`() {
+        val radioTrack = Track(
+            id = "radio_ui_1",
+            uri = "https://stream.example.org/jazz.mp3",
+            remoteUrl = "https://stream.example.org/jazz.mp3",
+            title = "Jazz Club 24",
+            artist = "Francia · Jazz",
+            album = "Radio Online",
+            durationMs = 0L,
+            sourceType = TrackSourceType.RADIO_LIVE
+        )
+
+        val uiState = androidx.compose.runtime.mutableStateOf(
+            PlaybackUiState(
+                currentTrack = radioTrack,
+                isPlaying = false,
+                isBuffering = true,
+                durationMs = 0L,
+                positionMs = 0L,
+                liveStreamMetadata = null
+            )
+        )
+
+        composeRule.setContent {
+            MusaTheme(darkTheme = false) {
+                FullPlayerScreen(
+                    playbackState = uiState.value,
+                    animationsEnabled = false,
+                    onCollapse = {},
+                    onOpenTrackOptions = {},
+                    onOpenQueueSheet = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onSeekFraction = {},
+                    onToggleShuffle = {},
+                    onCycleRepeatMode = {},
+                    onOpenEqualizer = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("0:00 ~ CONECTANDO...").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_live_icy_metadata").assertDoesNotExist()
+
+        uiState.value = uiState.value.copy(
+            isBuffering = false,
+            isPlaying = true,
+            liveStreamMetadata = "Miles Davis - So What"
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("0:00 ~ EN VIVO").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_live_icy_metadata").assertIsDisplayed()
+        composeRule.onNodeWithText("Sonando: Miles Davis - So What").assertIsDisplayed()
     }
 
     @OptIn(UnstableApi::class)

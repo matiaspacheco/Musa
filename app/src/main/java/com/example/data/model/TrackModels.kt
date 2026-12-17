@@ -5,108 +5,89 @@ enum class TrackSourceType {
     ARCHIVE_ORG,
     RADIO_LIVE,
     CUSTOM_STREAM,
-    DOWNLOADED,
-    FM_RADIO
+    DOWNLOADED
 }
 
-enum class RadioKind {
-    ONLINE,
-    FM
-}
-
-enum class FmBandRegion(
-    val id: String,
+enum class RadioCategory(
     val label: String,
-    val minFreqKhz: Int,
-    val maxFreqKhz: Int,
-    val defaultStepKhz: Int
+    val tagQuery: String
 ) {
-    ARGENTINA_100KHZ(
-        id = "argentina_100",
-        label = "Argentina (87.5 - 108.0 MHz • 100 kHz)",
-        minFreqKhz = 87_500,
-        maxFreqKhz = 108_000,
-        defaultStepKhz = 100
-    ),
-    ARGENTINA_200KHZ(
-        id = "argentina_200",
-        label = "Argentina (87.5 - 108.0 MHz • 200 kHz)",
-        minFreqKhz = 87_500,
-        maxFreqKhz = 108_000,
-        defaultStepKhz = 200
-    );
-
-    fun formatMhz(freqKhz: Int): String = String.format(java.util.Locale.US, "%.1f", freqKhz / 1000f)
+    POP("Pop", "pop"),
+    ROCK("Rock", "rock"),
+    ELECTRONICA("Electrónica", "electronic"),
+    REGGAETON("Reggaetón", "reggaeton"),
+    MUSICA_LATINA("Música latina", "latin"),
+    CUMBIA("Cumbia", "cumbia"),
+    FOLKLORE("Folklore", "folklore"),
+    CLASICA("Clásica", "classical"),
+    JAZZ("Jazz", "jazz"),
+    NOTICIAS("Noticias", "news"),
+    DEPORTES("Deportes", "sports"),
+    MUSICA_RETRO("Música retro", "retro"),
+    MUSICA_INSTRUMENTAL("Música instrumental", "instrumental"),
+    MUSICA_CRISTIANA("Música cristiana", "christian"),
+    MUSICA_INTERNACIONAL("Música internacional", "world")
 }
 
-enum class FmHardwareAvailability {
-    AVAILABLE_READY,
-    NO_HARDWARE_OR_FEATURE,
-    PERMISSION_RESTRICTED,
-    NO_ANTENNA_HEADSET,
-    RUNTIME_TUNER_UNAVAILABLE
-}
-
-data class FmRadioDiagnosticReport(
-    val availability: FmHardwareAvailability = FmHardwareAvailability.NO_HARDWARE_OR_FEATURE,
-    val hasBroadcastRadioFeature: Boolean = false,
-    val hasRadioSystemService: Boolean = false,
-    val hasBroadcastRadioPermission: Boolean = false,
-    val detectedModulesCount: Int = 0,
-    val supportedBandsSummary: String = "Ninguna banda FM detectada",
-    val isWiredAntennaConnected: Boolean = false,
-    val isEmulatorEnvironment: Boolean = false,
-    val technicalDetail: String = ""
+data class RadioSearchFilter(
+    val query: String = "",
+    val country: String = "",
+    val city: String = "",
+    val genre: String = "",
+    val language: String = "",
+    val category: RadioCategory? = null
 ) {
-    val canTuneHardware: Boolean
-        get() = availability == FmHardwareAvailability.AVAILABLE_READY
+    val hasAnyFilter: Boolean
+        get() = query.isNotBlank() ||
+            country.isNotBlank() ||
+            city.isNotBlank() ||
+            genre.isNotBlank() ||
+            language.isNotBlank() ||
+            category != null
 }
 
-data class FmRadioUiState(
-    val diagnostic: FmRadioDiagnosticReport = FmRadioDiagnosticReport(),
-    val isPoweredOn: Boolean = false,
-    val isScanning: Boolean = false,
-    val isMuted: Boolean = false,
-    val currentFrequencyKhz: Int = FmBandRegion.ARGENTINA_100KHZ.minFreqKhz,
-    val stationName: String? = null,
-    val programText: String? = null,
-    val signalQualityPercent: Int? = null,
-    val isStereo: Boolean = false,
-    val selectedBand: FmBandRegion = FmBandRegion.ARGENTINA_100KHZ,
-    val discoveredStations: List<RadioStation> = emptyList(),
-    val statusMessage: String? = null
+data class CustomRadioValidationResult(
+    val isValid: Boolean,
+    val normalizedUrl: String,
+    val detectedContentType: String? = null,
+    val errorMessage: String? = null
 )
 
 data class RadioStation(
     val id: String,
-    val kind: RadioKind,
     val name: String,
     val subtitle: String = "",
-    val streamUrl: String? = null,
-    val frequencyKhz: Int = 0,
+    val streamUrl: String,
+    val country: String = "",
+    val city: String = "",
+    val genre: String = "",
+    val language: String = "",
+    val category: String = "",
     val artworkUrl: String? = null,
     val formatLabel: String = "",
     val isFavorite: Boolean = false,
+    val isCustom: Boolean = false,
     val playCount: Int = 0,
     val lastPlayedAt: Long = 0L,
     val dateAdded: Long = System.currentTimeMillis()
 ) {
-    val frequencyLabel: String
-        get() = if (frequencyKhz > 0) {
-            String.format(java.util.Locale.US, "%.1f MHz", frequencyKhz / 1000f)
-        } else {
-            ""
-        }
+    val metadataSummary: String
+        get() = listOfNotNull(
+            country.takeIf { it.isNotBlank() },
+            city.takeIf { it.isNotBlank() },
+            genre.ifBlank { category }.takeIf { it.isNotBlank() },
+            formatLabel.takeIf { it.isNotBlank() }
+        ).distinct().joinToString(" • ")
 
     fun toPlaybackTrack(): Track = Track(
         id = id,
-        uri = streamUrl.orEmpty(),
+        uri = streamUrl,
         title = name,
-        artist = subtitle.ifBlank { if (kind == RadioKind.FM) "Radio FM $frequencyLabel" else "Radio Online" },
-        album = if (kind == RadioKind.FM) "Radio FM" else "Radio Online",
+        artist = metadataSummary.ifBlank { subtitle.ifBlank { "Radio Online" } },
+        album = "Radio Online",
         durationMs = 0L,
         artworkUri = artworkUrl,
-        sourceType = if (kind == RadioKind.FM) TrackSourceType.FM_RADIO else TrackSourceType.RADIO_LIVE,
+        sourceType = TrackSourceType.RADIO_LIVE,
         remoteUrl = streamUrl,
         isFavorite = isFavorite,
         playCount = playCount,
@@ -166,7 +147,7 @@ data class Track(
     val inLibrary: Boolean = true
 ) {
     val isLiveStream: Boolean
-        get() = (sourceType == TrackSourceType.RADIO_LIVE || sourceType == TrackSourceType.FM_RADIO) && durationMs <= 0L
+        get() = sourceType == TrackSourceType.RADIO_LIVE && durationMs <= 0L
 
     val canDownload: Boolean
         get() = sourceType == TrackSourceType.ARCHIVE_ORG && !remoteUrl.isNullOrBlank() && !isDownloaded
@@ -192,7 +173,11 @@ data class OnlineTrackResult(
     val sourceType: TrackSourceType,
     val licenseName: String?,
     val formatLabel: String,
-    val isDownloadAllowed: Boolean
+    val isDownloadAllowed: Boolean,
+    val country: String = "",
+    val city: String = "",
+    val genre: String = "",
+    val language: String = ""
 )
 
 data class DownloadRecord(
@@ -344,6 +329,7 @@ data class PlaybackUiState(
     val spectrumBars: List<Float> = List(9) { 0.14f },
     val equalizerSpectrumBars: List<Float> = List(EqualizerPresets.BAND_COUNT) { 0.10f },
     val isPcmActive: Boolean = false,
+    val liveStreamMetadata: String? = null,
     val errorMessage: String? = null
 ) {
     val progress: Float

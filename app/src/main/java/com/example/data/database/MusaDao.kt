@@ -19,7 +19,7 @@ interface MusaDao {
     fun observeOnlineLibrarySongs(): Flow<List<SongEntity>>
 
     // --- Available music songs across Local + Online + Downloads (excluding radios, used for playback metadata refresh & playlist picker) ---
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND sourceType != 'RADIO_LIVE' AND sourceType != 'FM_RADIO' ORDER BY title COLLATE NOCASE ASC")
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND sourceType IN ('LOCAL', 'ARCHIVE_ORG', 'CUSTOM_STREAM', 'DOWNLOADED') ORDER BY title COLLATE NOCASE ASC")
     fun observeAllSongs(): Flow<List<SongEntity>>
 
     @Query("SELECT * FROM songs ORDER BY title COLLATE NOCASE ASC")
@@ -28,16 +28,16 @@ interface MusaDao {
     @Query("SELECT * FROM songs WHERE isAvailable = 1 AND ((sourceType = 'LOCAL' AND inLibrary = 1) OR sourceType = 'DOWNLOADED') ORDER BY title COLLATE NOCASE ASC")
     fun observeOfflineSongs(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND isFavorite = 1 AND sourceType != 'RADIO_LIVE' AND sourceType != 'FM_RADIO' ORDER BY title COLLATE NOCASE ASC")
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND isFavorite = 1 AND sourceType IN ('LOCAL', 'ARCHIVE_ORG', 'CUSTOM_STREAM', 'DOWNLOADED') ORDER BY title COLLATE NOCASE ASC")
     fun observeFavorites(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND lastPlayedAt > 0 AND sourceType != 'RADIO_LIVE' AND sourceType != 'FM_RADIO' ORDER BY lastPlayedAt DESC LIMIT 40")
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND lastPlayedAt > 0 AND sourceType IN ('LOCAL', 'ARCHIVE_ORG', 'CUSTOM_STREAM', 'DOWNLOADED') ORDER BY lastPlayedAt DESC LIMIT 40")
     fun observeRecentlyPlayed(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND playCount > 0 AND sourceType != 'RADIO_LIVE' AND sourceType != 'FM_RADIO' ORDER BY playCount DESC LIMIT 40")
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND playCount > 0 AND sourceType IN ('LOCAL', 'ARCHIVE_ORG', 'CUSTOM_STREAM', 'DOWNLOADED') ORDER BY playCount DESC LIMIT 40")
     fun observeMostPlayed(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND inLibrary = 1 AND sourceType != 'RADIO_LIVE' AND sourceType != 'FM_RADIO' ORDER BY dateAdded DESC LIMIT 40")
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND inLibrary = 1 AND sourceType IN ('LOCAL', 'ARCHIVE_ORG', 'CUSTOM_STREAM', 'DOWNLOADED') ORDER BY dateAdded DESC LIMIT 40")
     fun observeRecentlyAdded(): Flow<List<SongEntity>>
 
     @Query("SELECT * FROM songs WHERE isAvailable = 1 AND isDownloaded = 1 ORDER BY dateAdded DESC")
@@ -108,7 +108,6 @@ interface MusaDao {
             if (existing == null) {
                 insertSongIgnore(item.copy(isAvailable = true, inLibrary = true))
             } else {
-                // Preserve user metadata (favorite, playCount, lastPlayedAt, dateAdded, inLibrary) while refreshing file metadata
                 updateSong(
                     item.copy(
                         isFavorite = existing.isFavorite,
@@ -141,12 +140,18 @@ interface MusaDao {
         return distinctMissing.size
     }
 
-    // --- RadioLibrary (completely independent from LocalLibrary & OnlineLibrary) ---
+    // --- RadioLibrary (exclusively Online Radio, strictly independent from LocalLibrary & OnlineLibrary) ---
     @Query("SELECT * FROM radio_stations ORDER BY isFavorite DESC, lastPlayedAt DESC, name COLLATE NOCASE ASC")
     fun observeAllRadioStations(): Flow<List<RadioStationEntity>>
 
-    @Query("SELECT * FROM radio_stations WHERE kind = :kind ORDER BY isFavorite DESC, frequencyKhz ASC, name COLLATE NOCASE ASC")
-    fun observeRadioStationsByKind(kind: String): Flow<List<RadioStationEntity>>
+    @Query("SELECT * FROM radio_stations WHERE isFavorite = 1 ORDER BY lastPlayedAt DESC, name COLLATE NOCASE ASC")
+    fun observeFavoriteRadioStations(): Flow<List<RadioStationEntity>>
+
+    @Query("SELECT * FROM radio_stations WHERE lastPlayedAt > 0 ORDER BY lastPlayedAt DESC LIMIT 30")
+    fun observeRecentRadioStations(): Flow<List<RadioStationEntity>>
+
+    @Query("SELECT * FROM radio_stations WHERE isCustom = 1 ORDER BY dateAdded DESC")
+    fun observeCustomRadioStations(): Flow<List<RadioStationEntity>>
 
     @Query("SELECT * FROM radio_stations WHERE id = :id LIMIT 1")
     suspend fun getRadioStationById(id: String): RadioStationEntity?

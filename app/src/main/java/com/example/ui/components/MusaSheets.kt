@@ -117,7 +117,7 @@ fun MusaDrawerSheetContent(
         DrawerEntry("Playlists y Favoritos", Icons.Rounded.QueueMusic, currentRoute == "playlists") {
             onNavigate("playlists"); onCloseDrawer()
         }
-        DrawerEntry("Radio (FM y Online)", Icons.Rounded.Radio, currentRoute == "radio") {
+        DrawerEntry("Radio Online", Icons.Rounded.Radio, currentRoute == "radio") {
             onNavigate("radio"); onCloseDrawer()
         }
         DrawerEntry("Música Online Legal", Icons.Rounded.CloudQueue, currentRoute == "online") {

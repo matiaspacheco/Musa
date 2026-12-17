@@ -1,7 +1,9 @@
 package com.example.data.remote
 
 import com.example.core.config.AppConfig
+import com.example.data.model.CustomRadioValidationResult
 import com.example.data.model.OnlineTrackResult
+import com.example.data.model.RadioSearchFilter
 import com.example.data.model.TrackSourceType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -9,17 +11,29 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.ProtocolException
+import java.net.URI
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-class OnlineMusicRepository {
+class OnlineMusicRepository(
+    private val baseMirrors: List<String> = listOf(
+        AppConfig.RADIO_BROWSER_BASE_URL,
+        "https://at1.api.radio-browser.info/",
+        "https://nl1.api.radio-browser.info/"
+    )
+) {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .addInterceptor { chain ->
             val req = chain.request().newBuilder()
-                .header("User-Agent", "${AppConfig.APP_NAME}/1.0 (Android Music Player)")
+                .header("User-Agent", "${AppConfig.APP_NAME}/1.0.4 (Android Music Player)")
                 .build()
             chain.proceed(req)
         }
@@ -128,52 +142,273 @@ class OnlineMusicRepository {
     }
 
     /**
-     * Busca emisoras de radio online legales mediante la API pública de Radio Browser.
+     * Búsqueda avanzada de emisoras de radio online mediante Radio Browser API
+     * con soporte de nombre, país, ciudad/región, género/categoría e idioma.
      */
-    suspend fun searchRadioStations(query: String): Result<List<OnlineTrackResult>> = withContext(Dispatchers.IO) {
+    suspend fun searchRadioStations(filter: RadioSearchFilter): Result<List<OnlineTrackResult>> = withContext(Dispatchers.IO) {
         runCatching {
-            val clean = query.trim()
-            val url = if (clean.isBlank()) {
-                "${AppConfig.RADIO_BROWSER_BASE_URL}json/stations/topclick/20"
-            } else {
-                val encoded = URLEncoder.encode(clean, "UTF-8")
-                "${AppConfig.RADIO_BROWSER_BASE_URL}json/stations/search?name=$encoded&limit=20&hidebroken=true&order=clickcount&reverse=true"
+            val bodyStr = executeAcrossMirrors { baseUrl -> buildRadioSearchUrl(baseUrl, filter) }
+            parseRadioBrowserJson(bodyStr)
+        }
+    }
+
+    suspend fun searchRadioStations(query: String): Result<List<OnlineTrackResult>> =
+        searchRadioStations(RadioSearchFilter(query = query))
+
+    suspend fun fetchPopularRadioStations(limit: Int = 30): Result<List<OnlineTrackResult>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bodyStr = executeAcrossMirrors { baseUrl -> "${baseUrl}json/stations/topclick/$limit" }
+            parseRadioBrowserJson(bodyStr)
+        }
+    }
+
+    suspend fun fetchRecommendedRadioStations(limit: Int = 30): Result<List<OnlineTrackResult>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bodyStr = executeAcrossMirrors { baseUrl -> "${baseUrl}json/stations/topvote/$limit" }
+            parseRadioBrowserJson(bodyStr)
+        }
+    }
+
+    fun buildRadioSearchUrl(baseUrl: String, filter: RadioSearchFilter): String {
+        val cleanBase = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
+        if (!filter.hasAnyFilter) {
+            return "${cleanBase}json/stations/topclick/30"
+        }
+        val params = mutableListOf<String>()
+        if (filter.query.isNotBlank()) {
+            params += "name=${URLEncoder.encode(filter.query.trim(), "UTF-8")}"
+        }
+        if (filter.country.isNotBlank()) {
+            params += "country=${URLEncoder.encode(filter.country.trim(), "UTF-8")}"
+        }
+        if (filter.city.isNotBlank()) {
+            params += "state=${URLEncoder.encode(filter.city.trim(), "UTF-8")}"
+        }
+        val effectiveGenre = filter.genre.trim().ifBlank { filter.category?.tagQuery.orEmpty() }
+        if (effectiveGenre.isNotBlank()) {
+            params += "tag=${URLEncoder.encode(effectiveGenre.lowercase(Locale.ROOT), "UTF-8")}"
+        }
+        if (filter.language.isNotBlank()) {
+            params += "language=${URLEncoder.encode(filter.language.trim().lowercase(Locale.ROOT), "UTF-8")}"
+        }
+        params += "limit=40"
+        params += "hidebroken=true"
+        params += "order=clickcount"
+        params += "reverse=true"
+        return "${cleanBase}json/stations/search?${params.joinToString("&")}"
+    }
+
+    fun parseRadioBrowserJson(jsonStr: String): List<OnlineTrackResult> {
+        val arr = JSONArray(jsonStr)
+        val list = mutableListOf<OnlineTrackResult>()
+
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val streamUrl = obj.optString("url_resolved").ifBlank { obj.optString("url") }.trim()
+            if (streamUrl.isBlank() || (!streamUrl.startsWith("http://", ignoreCase = true) && !streamUrl.startsWith("https://", ignoreCase = true))) {
+                continue
+            }
+            if (!validateCustomRadioUrlSyntax(streamUrl).isValid) {
+                continue
             }
 
-            val bodyStr = executeGet(url)
-            val arr = JSONArray(bodyStr)
-            val list = mutableListOf<OnlineTrackResult>()
+            val uuid = obj.optString("stationuuid").ifBlank { streamUrl.hashCode().toUInt().toString() }
+            val name = obj.optString("name", "Radio Online").trim().ifBlank { "Radio Online" }
+            val country = obj.optString("country", "").trim()
+            val state = obj.optString("state", "").trim()
+            val tags = obj.optString("tags", "")
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .take(3)
+                .joinToString(", ")
+            val language = obj.optString("language", "").trim()
+            val codec = obj.optString("codec", "MP3").trim().ifBlank { "STREAM" }
+            val bitrate = obj.optInt("bitrate", 0)
+            val favicon = obj.optString("favicon", "").trim()
+                .takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
 
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val streamUrl = obj.optString("url_resolved").ifBlank { obj.optString("url") }
-                if (streamUrl.isBlank() || (!streamUrl.startsWith("http://") && !streamUrl.startsWith("https://"))) {
-                    continue
+            val subtitleParts = listOfNotNull(
+                country.ifBlank { null },
+                state.ifBlank { null },
+                tags.ifBlank { null }
+            )
+
+            list += OnlineTrackResult(
+                id = "radio_$uuid",
+                title = name,
+                artist = subtitleParts.joinToString(" • ").ifBlank { "Radio en vivo" },
+                album = "Radio Online",
+                streamUrl = streamUrl,
+                artworkUrl = favicon,
+                durationMs = 0L,
+                sourceType = TrackSourceType.RADIO_LIVE,
+                licenseName = "Emisión en directo",
+                formatLabel = if (bitrate > 0) "$codec ${bitrate}kbps" else codec,
+                isDownloadAllowed = false,
+                country = country,
+                city = state,
+                genre = tags,
+                language = language
+            )
+        }
+        return list.distinctBy { it.streamUrl }
+    }
+
+    /**
+     * Valida sintácticamente URLs de streaming para aceptar enlaces de audio HTTP/HTTPS
+     * y rechazar páginas web o enlaces no reproducibles.
+     */
+    fun validateCustomRadioUrlSyntax(rawUrl: String): CustomRadioValidationResult {
+        val clean = rawUrl.trim()
+        if (clean.isBlank()) {
+            return CustomRadioValidationResult(
+                isValid = false,
+                normalizedUrl = clean,
+                errorMessage = "Ingresa la URL del stream de radio."
+            )
+        }
+        val uri = runCatching { URI(clean) }.getOrNull()
+            ?: return CustomRadioValidationResult(
+                isValid = false,
+                normalizedUrl = clean,
+                errorMessage = "La URL tiene un formato inválido."
+            )
+
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        if (scheme != "http" && scheme != "https") {
+            return CustomRadioValidationResult(
+                isValid = false,
+                normalizedUrl = clean,
+                errorMessage = "La URL debe comenzar con http:// o https://."
+            )
+        }
+
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        if (host.isBlank() || (!host.contains('.') && host != "localhost")) {
+            return CustomRadioValidationResult(
+                isValid = false,
+                normalizedUrl = clean,
+                errorMessage = "Ingresa un servidor o dominio válido."
+            )
+        }
+
+        if (BLOCKED_WEB_HOSTS.any { host == it || host.endsWith(".$it") }) {
+            return CustomRadioValidationResult(
+                isValid = false,
+                normalizedUrl = clean,
+                errorMessage = "Este enlace pertenece a una página web y no a un stream de audio directo."
+            )
+        }
+
+        val pathLower = uri.path?.lowercase(Locale.ROOT).orEmpty()
+        if (NON_STREAM_EXTENSIONS.any { pathLower.endsWith(it) }) {
+            return CustomRadioValidationResult(
+                isValid = false,
+                normalizedUrl = clean,
+                errorMessage = "El enlace apunta a una página o archivo web no reproducible como radio."
+            )
+        }
+
+        return CustomRadioValidationResult(
+            isValid = true,
+            normalizedUrl = clean
+        )
+    }
+
+    /**
+     * Valida una URL de radio personalizada combinando reglas sintácticas y verificación HTTP real
+     * de cabeceras cuando `probeNetwork = true` (rechazando text/html o errores HTTP).
+     */
+    suspend fun validateCustomRadioStream(
+        rawUrl: String,
+        probeNetwork: Boolean = true
+    ): CustomRadioValidationResult = withContext(Dispatchers.IO) {
+        val syntax = validateCustomRadioUrlSyntax(rawUrl)
+        if (!syntax.isValid || !probeNetwork) {
+            return@withContext syntax
+        }
+
+        val clean = syntax.normalizedUrl
+        val request = Request.Builder()
+            .url(clean)
+            .header("Icy-MetaData", "1")
+            .header("Range", "bytes=0-1023")
+            .get()
+            .build()
+
+        return@withContext try {
+            client.newCall(request).execute().use { response ->
+                val contentType = response.header("Content-Type")?.lowercase(Locale.ROOT)?.substringBefore(';')?.trim()
+                val hasIcyHeaders = response.headers.names().any { it.startsWith("icy-", ignoreCase = true) }
+
+                if (!response.isSuccessful) {
+                    return@use CustomRadioValidationResult(
+                        isValid = false,
+                        normalizedUrl = clean,
+                        detectedContentType = contentType,
+                        errorMessage = "El servidor respondió HTTP ${response.code}. Verifica la URL del stream."
+                    )
                 }
-                val uuid = obj.optString("stationuuid", streamUrl.hashCode().toString())
-                val name = obj.optString("name", "Radio Online").trim()
-                val country = obj.optString("country", "").ifBlank { "Radio en vivo" }
-                val tags = obj.optString("tags", "")
-                val codec = obj.optString("codec", "MP3").ifBlank { "STREAM" }
-                val bitrate = obj.optInt("bitrate", 0)
-                val favicon = obj.optString("favicon", "").takeIf { it.startsWith("http") }
 
-                list += OnlineTrackResult(
-                    id = "radio_$uuid",
-                    title = name,
-                    artist = if (tags.isNotBlank()) "$country • ${tags.take(32)}" else country,
-                    album = "Radio Online",
-                    streamUrl = streamUrl,
-                    artworkUrl = favicon,
-                    durationMs = 0L,
-                    sourceType = TrackSourceType.RADIO_LIVE,
-                    licenseName = "Emisión en directo",
-                    formatLabel = if (bitrate > 0) "$codec ${bitrate}kbps" else codec,
-                    isDownloadAllowed = false
+                val isWebDocument = contentType != null && (
+                    contentType.startsWith("text/html") ||
+                        contentType.startsWith("application/xhtml") ||
+                        contentType.startsWith("text/javascript") ||
+                        contentType.startsWith("application/javascript") ||
+                        contentType.startsWith("image/") ||
+                        contentType.startsWith("application/pdf")
+                    )
+
+                if (isWebDocument && !hasIcyHeaders) {
+                    return@use CustomRadioValidationResult(
+                        isValid = false,
+                        normalizedUrl = clean,
+                        detectedContentType = contentType,
+                        errorMessage = "El enlace devuelve una página web ($contentType) en lugar de audio en streaming."
+                    )
+                }
+
+                CustomRadioValidationResult(
+                    isValid = true,
+                    normalizedUrl = clean,
+                    detectedContentType = contentType
                 )
             }
-            list
+        } catch (proto: ProtocolException) {
+            // Servidores Shoutcast v1 antiguos responden "ICY 200 OK" en lugar de HTTP/1.x
+            if (proto.message?.contains("ICY", ignoreCase = true) == true) {
+                CustomRadioValidationResult(
+                    isValid = true,
+                    normalizedUrl = clean,
+                    detectedContentType = "audio/mpeg"
+                )
+            } else {
+                CustomRadioValidationResult(
+                    isValid = false,
+                    normalizedUrl = clean,
+                    errorMessage = "Respuesta incompatible del servidor de radio."
+                )
+            }
+        } catch (_: IOException) {
+            CustomRadioValidationResult(
+                isValid = false,
+                normalizedUrl = clean,
+                errorMessage = "No se pudo conectar al enlace. Comprueba tu conexión o verifica la URL."
+            )
         }
+    }
+
+    private fun executeAcrossMirrors(urlBuilder: (String) -> String): String {
+        var lastError: Throwable? = null
+        for (mirror in baseMirrors) {
+            try {
+                return executeGet(urlBuilder(mirror))
+            } catch (t: Throwable) {
+                lastError = t
+            }
+        }
+        throw lastError ?: IllegalStateException("No se pudo conectar con los servidores de Radio Online")
     }
 
     private fun parseCreator(raw: Any?): String {
@@ -192,5 +427,29 @@ class OnlineMusicRepository {
             }
             return response.body?.string() ?: throw IllegalStateException("Respuesta vacía del servidor")
         }
+    }
+
+    companion object {
+        private val BLOCKED_WEB_HOSTS = setOf(
+            "youtube.com",
+            "youtu.be",
+            "music.youtube.com",
+            "open.spotify.com",
+            "spotify.com",
+            "music.apple.com",
+            "facebook.com",
+            "instagram.com",
+            "tiktok.com",
+            "twitter.com",
+            "x.com",
+            "google.com",
+            "wikipedia.org"
+        )
+
+        private val NON_STREAM_EXTENSIONS = listOf(
+            ".html", ".htm", ".xhtml", ".php", ".asp", ".aspx", ".jsp",
+            ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg",
+            ".mp4", ".mkv", ".avi", ".mov", ".zip", ".rar"
+        )
     }
 }
