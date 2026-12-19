@@ -23,14 +23,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FindReplace
-import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -39,13 +37,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.PlaylistRemove
 import androidx.compose.material.icons.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -76,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.config.AppConfig
 import com.example.core.utils.FormatUtils
 import com.example.data.local.DuplicateGroup
+import com.example.data.model.FolderSummary
 import com.example.data.model.LibrarySortOrder
 import com.example.data.model.PlaylistSummary
 import com.example.data.model.Track
@@ -85,7 +82,8 @@ import com.example.ui.theme.MusaHeartAccent
 fun MusaDrawerSheetContent(
     currentRoute: String,
     onNavigate: (String) -> Unit,
-    onCloseDrawer: () -> Unit
+    onCloseDrawer: () -> Unit,
+    onSelectCollection: ((String) -> Unit)? = null
 ) {
     ModalDrawerSheet(
         drawerContainerColor = MaterialTheme.colorScheme.background
@@ -102,30 +100,42 @@ fun MusaDrawerSheetContent(
                 animated = false
             )
             Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = AppConfig.APP_NAME,
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold
-            )
+            Column {
+                Text(
+                    text = AppConfig.APP_NAME,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Reproductor local offline",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         HorizontalDivider()
         Spacer(modifier = Modifier.height(8.dp))
 
         DrawerEntry("Biblioteca Local", Icons.Rounded.LibraryMusic, currentRoute == "library") {
+            onSelectCollection?.invoke("ALL")
             onNavigate("library"); onCloseDrawer()
         }
         DrawerEntry("Playlists y Favoritos", Icons.Rounded.QueueMusic, currentRoute == "playlists") {
             onNavigate("playlists"); onCloseDrawer()
         }
-        DrawerEntry("Radio Online", Icons.Rounded.Radio, currentRoute == "radio") {
-            onNavigate("radio"); onCloseDrawer()
+        DrawerEntry("Álbumes", Icons.Rounded.Album, false) {
+            onSelectCollection?.invoke("ALBUMS")
+            onNavigate("library"); onCloseDrawer()
         }
-        DrawerEntry("Música Online Legal", Icons.Rounded.CloudQueue, currentRoute == "online") {
-            onNavigate("online"); onCloseDrawer()
+        DrawerEntry("Artistas", Icons.Rounded.Person, false) {
+            onSelectCollection?.invoke("ARTISTS")
+            onNavigate("library"); onCloseDrawer()
         }
-        DrawerEntry("Descargas Offline", Icons.Rounded.Download, currentRoute == "downloads") {
-            onNavigate("downloads"); onCloseDrawer()
+        DrawerEntry("Carpetas", Icons.Rounded.Folder, false) {
+            onSelectCollection?.invoke("FOLDERS")
+            onNavigate("library"); onCloseDrawer()
         }
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         DrawerEntry("Ecualizador y Audio", Icons.Rounded.Equalizer, currentRoute == "equalizer") {
             onNavigate("equalizer"); onCloseDrawer()
         }
@@ -160,13 +170,16 @@ fun LibraryOptionsSheet(
     currentSort: LibrarySortOrder,
     artists: List<String>,
     albums: List<String>,
+    folders: List<FolderSummary> = emptyList(),
     onDismiss: () -> Unit,
     onToggleSearch: () -> Unit,
     onScanLocal: () -> Unit,
+    onFullRescanRestore: () -> Unit = onScanLocal,
     onImportAudio: () -> Unit,
     onSelectSort: (LibrarySortOrder) -> Unit,
     onSelectArtist: (String) -> Unit,
     onSelectAlbum: (String) -> Unit,
+    onSelectFolder: (String) -> Unit = {},
     onFindDuplicates: () -> Unit,
     onOpenEqualizer: () -> Unit = {}
 ) {
@@ -192,6 +205,9 @@ fun LibraryOptionsSheet(
                     OptionItem("Actualizar biblioteca local", Icons.Rounded.Refresh) {
                         onScanLocal(); onDismiss()
                     }
+                    OptionItem("Escaneo completo (restaurar quitadas)", Icons.Rounded.Refresh) {
+                        onFullRescanRestore(); onDismiss()
+                    }
                     OptionItem("Importar MP3 / FLAC / M4A / WAV", Icons.Rounded.AudioFile) {
                         onImportAudio(); onDismiss()
                     }
@@ -204,7 +220,10 @@ fun LibraryOptionsSheet(
                     OptionItem("Filtrar por álbum (${albums.size})", Icons.Rounded.Album) {
                         mode = "albums"
                     }
-                    OptionItem("Detectar archivos duplicados", Icons.Rounded.FindReplace) {
+                    OptionItem("Filtrar por carpeta (${folders.size})", Icons.Rounded.Folder) {
+                        mode = "folders"
+                    }
+                    OptionItem("Detectar duplicados en biblioteca", Icons.Rounded.FindReplace) {
                         onFindDuplicates(); onDismiss()
                     }
                     OptionItem("Ecualizador de audio", Icons.Rounded.Equalizer) {
@@ -246,6 +265,26 @@ fun LibraryOptionsSheet(
                         onPick = { onSelectAlbum(it); onDismiss() }
                     )
                 }
+                "folders" -> {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Filtrar por carpeta",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                        )
+                        LazyColumn(modifier = Modifier.height(280.dp)) {
+                            items(folders, key = { it.name }) { folder ->
+                                ListItem(
+                                    headlineContent = { Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    supportingContent = { Text("${folder.trackCount} canciones") },
+                                    leadingContent = { Icon(Icons.Rounded.Folder, contentDescription = null) },
+                                    modifier = Modifier.clickable { onSelectFolder(folder.name); onDismiss() }
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -284,6 +323,7 @@ fun TrackOptionsSheet(
     onPlayTrack: (Track) -> Unit = {},
     onToggleFavorite: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
+    onOpenQueue: (() -> Unit)? = null,
     onAddToPlaylist: (Long, Track) -> Unit,
     onCreatePlaylistWithTrack: (String, Track) -> Unit,
     onRemoveFromLibrary: ((Track) -> Unit)? = null,
@@ -313,6 +353,13 @@ fun TrackOptionsSheet(
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                TrackThumbnail(
+                    artworkUri = track.artworkUri,
+                    contentDescription = track.title,
+                    size = 46.dp,
+                    cornerRadius = 11.dp
+                )
+                Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(track.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${track.artist} • ${track.album}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -337,21 +384,20 @@ fun TrackOptionsSheet(
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
                 ) {
-                OptionItem(
-                    label = "Reproducir",
-                    icon = Icons.Rounded.PlayArrow,
-                    modifier = Modifier.testTag("sheet_option_play")
-                ) {
-                    onPlayTrack(track); onDismiss()
-                }
-                OptionItem(
-                    label = if (track.isFavorite) "Quitar de favoritos" else "Agregar a favoritos",
-                    icon = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    modifier = Modifier.testTag("sheet_option_favorite")
-                ) {
-                    onToggleFavorite(track); onDismiss()
-                }
-                if (!track.isLiveStream) {
+                    OptionItem(
+                        label = "Reproducir",
+                        icon = Icons.Rounded.PlayArrow,
+                        modifier = Modifier.testTag("sheet_option_play")
+                    ) {
+                        onPlayTrack(track); onDismiss()
+                    }
+                    OptionItem(
+                        label = if (track.isFavorite) "Quitar de favoritos" else "Agregar a favoritos",
+                        icon = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        modifier = Modifier.testTag("sheet_option_favorite")
+                    ) {
+                        onToggleFavorite(track); onDismiss()
+                    }
                     OptionItem(
                         label = "Agregar a playlist",
                         icon = Icons.Rounded.PlaylistAdd,
@@ -366,58 +412,69 @@ fun TrackOptionsSheet(
                     ) {
                         onAddToQueue(track); onDismiss()
                     }
-                }
-                if (onRemoveFromLibrary != null && track.inLibrary && !track.isLiveStream) {
-                    val removeSubtitle = when (track.sourceType) {
-                        com.example.data.model.TrackSourceType.LOCAL,
-                        com.example.data.model.TrackSourceType.DOWNLOADED ->
-                            "No elimina el archivo del teléfono ni tus playlists"
-                        else -> "Solo se quita de tu Biblioteca Online"
+                    if (onOpenQueue != null) {
+                        OptionItem(
+                            label = "Ver cola de reproducción",
+                            icon = Icons.Rounded.QueueMusic,
+                            modifier = Modifier.testTag("sheet_option_view_queue")
+                        ) {
+                            onDismiss(); onOpenQueue()
+                        }
                     }
-                    ListItem(
-                        headlineContent = { Text("Quitar de la biblioteca") },
-                        supportingContent = {
-                            Text(
-                                removeSubtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        leadingContent = {
-                            Icon(Icons.Rounded.PlaylistRemove, contentDescription = null)
-                        },
-                        modifier = Modifier
-                            .clickable {
-                                onRemoveFromLibrary(track)
-                                onDismiss()
-                            }
-                            .testTag("sheet_option_remove_from_library")
-                    )
-                }
-                OptionItem(
-                    label = "Ecualizador de audio",
-                    icon = Icons.Rounded.GraphicEq,
-                    modifier = Modifier.testTag("sheet_option_equalizer")
-                ) {
-                    onOpenEqualizer(); onDismiss()
-                }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text("Detalles técnicos", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "${track.mimeType} • ${if (track.bitrateKbps > 0) "${track.bitrateKbps} kbps" else "Stream/Auto"} • ${FormatUtils.formatBytes(track.fileSizeBytes)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    if (onRemoveFromLibrary != null && track.inLibrary) {
+                        ListItem(
+                            headlineContent = { Text("Quitar de la biblioteca") },
+                            supportingContent = {
+                                Text(
+                                    "No borra el archivo físico ni tus playlists",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            leadingContent = {
+                                Icon(Icons.Rounded.PlaylistRemove, contentDescription = null)
+                            },
+                            modifier = Modifier
+                                .clickable {
+                                    onRemoveFromLibrary(track)
+                                    onDismiss()
+                                }
+                                .testTag("sheet_option_remove_from_library")
                         )
                     }
-                }
+                    OptionItem(
+                        label = "Ecualizador de audio",
+                        icon = Icons.Rounded.GraphicEq,
+                        modifier = Modifier.testTag("sheet_option_equalizer")
+                    ) {
+                        onOpenEqualizer(); onDismiss()
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 8.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text("Detalles técnicos", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val bitrateLabel = if (track.bitrateKbps > 0) "${track.bitrateKbps} kbps" else "Audio local"
+                            Text(
+                                text = "${track.mimeType} • $bitrateLabel • ${FormatUtils.formatBytes(track.fileSizeBytes)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (track.folderName.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Carpeta: ${track.folderName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
             } else {
                 Text(
@@ -516,6 +573,14 @@ fun QueueBottomSheet(
                             supportingContent = {
                                 Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             },
+                            leadingContent = {
+                                TrackThumbnail(
+                                    artworkUri = track.artworkUri,
+                                    contentDescription = track.title,
+                                    size = 40.dp,
+                                    cornerRadius = 9.dp
+                                )
+                            },
                             trailingContent = {
                                 IconButton(onClick = { onRemoveIndex(idx) }) {
                                     Icon(Icons.Rounded.Close, contentDescription = "Quitar de cola")
@@ -538,37 +603,45 @@ fun DuplicateManagerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Archivos duplicados (${groups.size} grupos)") },
+        title = { Text("Duplicados en biblioteca (${groups.size} grupos)") },
         text = {
             if (groups.isEmpty()) {
                 Text("No se detectaron canciones duplicadas en tu biblioteca local.")
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(300.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(groups, key = { it.key }) { group ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                group.songs.forEachIndexed { idx, song ->
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(song.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text(
-                                                "${song.artist} • ${FormatUtils.formatBytes(song.fileSizeBytes)}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        if (idx > 0) {
-                                            IconButton(onClick = { onDeleteDuplicate(song.id) }) {
-                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Eliminar duplicado")
+                Column {
+                    Text(
+                        text = "Quitar una entrada solo la oculta de MUSA. Nunca se borran archivos físicos.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(280.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(groups, key = { it.key }) { group ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    group.songs.forEachIndexed { idx, song ->
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(song.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    "${song.artist} • ${FormatUtils.formatBytes(song.fileSizeBytes)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (idx > 0) {
+                                                IconButton(onClick = { onDeleteDuplicate(song.id) }) {
+                                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Quitar duplicado de biblioteca")
+                                                }
                                             }
                                         }
                                     }

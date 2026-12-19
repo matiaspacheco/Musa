@@ -2,21 +2,30 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Paleta principal fiel a las referencias visuales (Blanco minimalista + Carbón pizarra)
-val MusaWhite = Color(0xFFFFFFFF)
-val MusaTrayLight = Color(0xFFF6F7F9)
-val MusaSurfaceVariantLight = Color(0xFFEEF1F5)
-val MusaCharcoal = Color(0xFF28303E)
-val MusaInk = Color(0xFF1F2633)
-val MusaMuted = Color(0xFF8A929E)
-val MusaSubtleGray = Color(0xFFB4BBC5)
-val MusaTrackRing = Color(0xFFE5E8EE)
+// Paleta principal lavanda minimalista fiel al mockup de MUSA v2
+val MusaWhite = Color(0xFFFDFDFF)
+val MusaLavenderTint = Color(0xFFF2EEFF)
+val MusaLavenderSoft = Color(0xFFECE6FF)
+val MusaLavenderAccent = Color(0xFF7C5CFF)
+val MusaLavenderGlow = Color(0xFFB3A0FF)
+val MusaNavyInk = Color(0xFF141326)
+val MusaMuted = Color(0xFF76738E)
+val MusaSubtleGray = Color(0xFFB5B0CC)
+val MusaTrackRing = Color(0xFFE6E1F4)
 val MusaHeartAccent = Color(0xFFE05263)
 
-// Paleta oscura opcional (ajustable en Configuración)
-val MusaDarkBackground = Color(0xFF11151C)
-val MusaDarkSurface = Color(0xFF1A202B)
-val MusaDarkTray = Color(0xFF1E2532)
-val MusaDarkOnSurface = Color(0xFFF3F5F8)
-val MusaDarkMuted = Color(0xFF9AA3B2)
-val MusaDarkTrackRing = Color(0xFF313A4A)
+// Alias de compatibilidad interna
+val MusaTrayLight = MusaLavenderTint
+val MusaSurfaceVariantLight = MusaLavenderSoft
+val MusaCharcoal = MusaNavyInk
+val MusaInk = MusaNavyInk
+
+// Paleta oscura armónica (lavanda nocturno)
+val MusaDarkBackground = Color(0xFF0F0E1A)
+val MusaDarkSurface = Color(0xFF181728)
+val MusaDarkTray = Color(0xFF231F3A)
+val MusaDarkLavenderAccent = Color(0xFF9478FF)
+val MusaDarkLavenderGlow = Color(0xFFC3B2FF)
+val MusaDarkOnSurface = Color(0xFFF4F2FF)
+val MusaDarkMuted = Color(0xFF9D99B5)
+val MusaDarkTrackRing = Color(0xFF312D4B)

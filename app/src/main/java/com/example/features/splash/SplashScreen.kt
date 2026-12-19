@@ -64,7 +64,7 @@ fun SplashScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.White),
+            .background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -76,13 +76,13 @@ fun SplashScreen(
                     .size(96.dp)
                     .scale(logoScale.value)
                     .alpha(logoAlpha.value),
-                color = MusaCharcoal,
+                color = MaterialTheme.colorScheme.primary,
                 animated = animationsEnabled
             )
             Spacer(modifier = Modifier.height(18.dp))
             Text(
                 text = AppConfig.APP_NAME,
-                color = MusaCharcoal,
+                color = MaterialTheme.colorScheme.onBackground,
                 style = MaterialTheme.typography.headlineMedium.copy(
                     fontWeight = FontWeight.Bold,
                     fontSize = 26.sp,

@@ -14,7 +14,6 @@ import com.example.core.config.AppConfig
 import com.example.core.utils.FormatUtils
 import com.example.data.database.SongEntity
 import com.example.data.model.Track
-import com.example.data.model.TrackSourceType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -31,8 +30,14 @@ class LocalMusicScanner(private val context: Context) {
         File(context.cacheDir, AppConfig.ARTWORK_CACHE_SUBDIR).apply { mkdirs() }
     }
 
+    /**
+     * Escaneo incremental de almacenamiento interno y tarjetas microSD vía MediaStore.
+     * Reutiliza metadatos/portadas cacheados cuando tamaño y fecha de modificación no cambiaron.
+     */
     suspend fun scanDeviceAudio(
-        filterConfig: LibraryFilterConfig = LibraryFilterConfig()
+        filterConfig: LibraryFilterConfig = LibraryFilterConfig(),
+        existingById: Map<String, SongEntity> = emptyMap(),
+        forceDeepMetadataRefresh: Boolean = false
     ): Result<List<SongEntity>> = withContext(Dispatchers.IO) {
         runCatching {
             data class ScannedCandidate(
@@ -58,6 +63,7 @@ class LocalMusicScanner(private val context: Context) {
                 MediaStore.Audio.Media.SIZE,
                 MediaStore.Audio.Media.MIME_TYPE,
                 MediaStore.Audio.Media.DATE_ADDED,
+                MediaStore.Audio.Media.DATE_MODIFIED,
                 MediaStore.Audio.Media.DISPLAY_NAME,
                 MediaStore.Audio.Media.IS_MUSIC,
                 MediaStore.Audio.Media.IS_RINGTONE,
@@ -107,6 +113,7 @@ class LocalMusicScanner(private val context: Context) {
                 val sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
                 val mimeCol = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
                 val dateAddedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+                val dateModifiedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
                 val displayNameCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
                 val isMusicCol = cursor.getColumnIndex(MediaStore.Audio.Media.IS_MUSIC)
                 val isRingtoneCol = cursor.getColumnIndex(MediaStore.Audio.Media.IS_RINGTONE)
@@ -153,6 +160,7 @@ class LocalMusicScanner(private val context: Context) {
                     val mimeType = cursor.getStringSafe(mimeCol) ?: "audio/mpeg"
                     val relativePath = cursor.getStringSafe(relPathCol)
                     val fullPath = cursor.getStringSafe(dataCol)
+                    val lastModified = cursor.getLongSafe(dateModifiedCol) * 1000L
 
                     val candidate = AudioCandidate(
                         mediaId = mediaId,
@@ -186,11 +194,33 @@ class LocalMusicScanner(private val context: Context) {
                         ?: "Sin álbum"
                     val albumId = cursor.getLongSafe(albumIdCol)
                     val dateAdded = cursor.getLongSafe(dateAddedCol) * 1000L
+                    val folderName = resolveFolderLabel(relativePath, fullPath)
 
                     val songId = "local_$mediaId"
-                    val artUri = resolveAlbumArtUri(contentUri, albumId, songId)
-                    val audioSpecs = extractAudioSpecsSafe(contentUri)
-                    val finalDuration = if (durationMs > 0) durationMs else audioSpecs.durationMs
+                    val existing = existingById[songId]
+                    val canReuseCache = !forceDeepMetadataRefresh &&
+                        existing != null &&
+                        existing.fileSizeBytes == sizeBytes &&
+                        existing.lastModified > 0L &&
+                        existing.lastModified == lastModified &&
+                        existing.durationMs > 0L
+
+                    val artUri = if (canReuseCache && !existing.artworkUri.isNullOrBlank() && isArtCacheValid(existing.artworkUri)) {
+                        existing.artworkUri
+                    } else {
+                        resolveAlbumArtUri(contentUri, albumId, songId)
+                    }
+
+                    val audioSpecs = if (canReuseCache && existing.bitrateKbps > 0) {
+                        AudioSpecs(
+                            durationMs = if (durationMs > 0L) durationMs else existing.durationMs,
+                            bitrateKbps = existing.bitrateKbps,
+                            sampleRateHz = existing.sampleRateHz.ifZero(44100)
+                        )
+                    } else {
+                        extractAudioSpecsSafe(contentUri)
+                    }
+                    val finalDuration = if (durationMs > 0L) durationMs else audioSpecs.durationMs
 
                     val song = SongEntity(
                         id = songId,
@@ -200,8 +230,10 @@ class LocalMusicScanner(private val context: Context) {
                         album = rawAlbum,
                         durationMs = finalDuration,
                         artworkUri = artUri,
-                        sourceType = TrackSourceType.LOCAL.name,
-                        dateAdded = if (dateAdded > 0) dateAdded else System.currentTimeMillis(),
+                        localPath = fullPath,
+                        folderName = folderName,
+                        dateAdded = if (dateAdded > 0L) dateAdded else System.currentTimeMillis(),
+                        lastModified = lastModified,
                         fileSizeBytes = sizeBytes,
                         bitrateKbps = audioSpecs.bitrateKbps,
                         sampleRateHz = audioSpecs.sampleRateHz,
@@ -222,15 +254,14 @@ class LocalMusicScanner(private val context: Context) {
                 }
             }
 
-            // Sort by folder priority (Music/Música/Albums/Artists -> Custom Allowed -> Download -> Others), then title
             val sorted = candidates.sortedWith(
                 compareBy<ScannedCandidate> { it.priority }
                     .thenBy { it.song.title.lowercase() }
             )
 
-            val seenIds = HashSet<String>()
-            val seenUris = HashSet<String>()
-            val seenDedupeKeys = HashSet<String>()
+            val seenIds = HashSet<String>(sorted.size)
+            val seenUris = HashSet<String>(sorted.size)
+            val seenDedupeKeys = HashSet<String>(sorted.size)
             val uniqueSongs = ArrayList<SongEntity>(sorted.size)
             for (item in sorted) {
                 if (!seenIds.add(item.song.id)) continue
@@ -244,7 +275,8 @@ class LocalMusicScanner(private val context: Context) {
     }
 
     suspend fun scanSafAllowedFolders(
-        filterConfig: LibraryFilterConfig
+        filterConfig: LibraryFilterConfig,
+        existingById: Map<String, SongEntity> = emptyMap()
     ): List<SongEntity> = withContext(Dispatchers.IO) {
         val results = mutableListOf<SongEntity>()
         val treeUris = filterConfig.allowedFolders.filter { it.startsWith("content://") }
@@ -258,6 +290,7 @@ class LocalMusicScanner(private val context: Context) {
                 currentRelPath = rootRel,
                 depth = 0,
                 filterConfig = filterConfig,
+                existingById = existingById,
                 out = results
             )
         }
@@ -270,6 +303,7 @@ class LocalMusicScanner(private val context: Context) {
         currentRelPath: String,
         depth: Int,
         filterConfig: LibraryFilterConfig,
+        existingById: Map<String, SongEntity>,
         out: MutableList<SongEntity>
     ) {
         if (depth > 5) return
@@ -278,7 +312,8 @@ class LocalMusicScanner(private val context: Context) {
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
         )
         runCatching {
             context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
@@ -286,6 +321,7 @@ class LocalMusicScanner(private val context: Context) {
                 val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                 val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
                 val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
                 while (cursor.moveToNext()) {
                     val docId = cursor.getStringSafe(idCol) ?: continue
@@ -294,9 +330,10 @@ class LocalMusicScanner(private val context: Context) {
                     val mime = cursor.getStringSafe(mimeCol) ?: ""
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                         val subPath = if (currentRelPath.isBlank()) name else "$currentRelPath/$name"
-                        collectSafTreeSongs(treeUri, docId, subPath, depth + 1, filterConfig, out)
+                        collectSafTreeSongs(treeUri, docId, subPath, depth + 1, filterConfig, existingById, out)
                     } else {
                         val size = cursor.getLongSafe(sizeCol)
+                        val modTime = cursor.getLongSafe(modCol)
                         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                         val candidate = AudioCandidate(
                             uri = docUri.toString(),
@@ -305,15 +342,34 @@ class LocalMusicScanner(private val context: Context) {
                             relativePath = currentRelPath,
                             mimeType = mime.ifBlank { "audio/mpeg" },
                             sizeBytes = if (size > 0L) size else queryFileSize(docUri),
-                            durationMs = 5000L, // validated with retriever in parseSafUri
+                            durationMs = 5000L,
                             isMusic = true
                         )
                         val evaluation = LibraryAudioFilter.evaluate(candidate, filterConfig)
                         if (evaluation.included) {
-                            parseSafUri(docUri, existingSong = null)?.let { parsed ->
-                                if (parsed.durationMs >= 1000L || parsed.fileSizeBytes >= 4096L) {
-                                    out += parsed
-                                }
+                            val expectedId = "saf_${docUri.toString().hashCode().toUInt()}"
+                            val cached = existingById[expectedId]
+                            val parsed = if (
+                                cached != null &&
+                                cached.fileSizeBytes == candidate.sizeBytes &&
+                                modTime > 0L &&
+                                cached.lastModified == modTime &&
+                                cached.durationMs > 0L
+                            ) {
+                                cached.copy(
+                                    folderName = resolveFolderLabel(currentRelPath, null),
+                                    isAvailable = true
+                                )
+                            } else {
+                                parseSafUri(
+                                    uri = docUri,
+                                    existingSong = cached,
+                                    folderHint = resolveFolderLabel(currentRelPath, null),
+                                    lastModifiedHint = modTime
+                                )
+                            }
+                            if (parsed != null && (parsed.durationMs >= 1000L || parsed.fileSizeBytes >= 4096L)) {
+                                out += parsed
                             }
                         }
                     }
@@ -374,7 +430,6 @@ class LocalMusicScanner(private val context: Context) {
         if (!song.localPath.isNullOrBlank()) {
             val file = File(song.localPath)
             if (file.exists() && file.isFile && file.length() > 0L) return true
-            if (song.sourceType == TrackSourceType.DOWNLOADED.name) return false
         }
         return isUriAccessible(song.uri)
     }
@@ -405,7 +460,22 @@ class LocalMusicScanner(private val context: Context) {
         }
     }
 
-    private fun parseSafUri(uri: Uri, existingSong: SongEntity?): SongEntity? {
+    private fun isArtCacheValid(artUri: String): Boolean {
+        return if (artUri.startsWith("file://")) {
+            val path = Uri.parse(artUri).path ?: return false
+            val f = File(path)
+            f.exists() && f.length() > 0L
+        } else {
+            true
+        }
+    }
+
+    private fun parseSafUri(
+        uri: Uri,
+        existingSong: SongEntity?,
+        folderHint: String? = null,
+        lastModifiedHint: Long = 0L
+    ): SongEntity? {
         if (!isUriAccessible(uri.toString())) return null
         val retriever = MediaMetadataRetriever()
         return try {
@@ -442,6 +512,9 @@ class LocalMusicScanner(private val context: Context) {
                 existingSong?.artworkUri
             }
             val fileSize = queryFileSize(uri)
+            val folder = folderHint
+                ?: existingSong?.folderName
+                ?: resolveFolderLabel(LibraryAudioFilter.extractRelativePathFromSafTreeUri(uri.toString()), null)
 
             SongEntity(
                 id = songId,
@@ -451,11 +524,12 @@ class LocalMusicScanner(private val context: Context) {
                 album = album,
                 durationMs = durationMs,
                 artworkUri = artUri,
-                sourceType = TrackSourceType.LOCAL.name,
+                folderName = folder,
                 isFavorite = existingSong?.isFavorite ?: false,
                 playCount = existingSong?.playCount ?: 0,
                 lastPlayedAt = existingSong?.lastPlayedAt ?: 0L,
                 dateAdded = existingSong?.dateAdded ?: System.currentTimeMillis(),
+                lastModified = if (lastModifiedHint > 0L) lastModifiedHint else existingSong?.lastModified ?: 0L,
                 fileSizeBytes = fileSize,
                 bitrateKbps = bitrateKbps,
                 sampleRateHz = sampleRateHz,
@@ -470,10 +544,8 @@ class LocalMusicScanner(private val context: Context) {
     }
 
     fun findDuplicates(tracks: List<Track>): List<DuplicateGroup> {
-        val localTracks = tracks.filter {
-            it.isAvailable && (it.sourceType == TrackSourceType.LOCAL || it.sourceType == TrackSourceType.DOWNLOADED)
-        }
-        return localTracks
+        return tracks
+            .filter { it.isAvailable }
             .groupBy { track ->
                 val titleKey = FormatUtils.normalizeKey(track.title)
                 val artistKey = FormatUtils.normalizeKey(track.artist)
@@ -482,6 +554,20 @@ class LocalMusicScanner(private val context: Context) {
             }
             .filter { it.value.size > 1 }
             .map { (key, list) -> DuplicateGroup(key = key, songs = list) }
+    }
+
+    private fun resolveFolderLabel(relativePath: String?, fullPath: String?): String {
+        val rawDir = when {
+            !relativePath.isNullOrBlank() -> relativePath.replace('\\', '/').trim('/')
+            !fullPath.isNullOrBlank() -> fullPath.replace('\\', '/').substringBeforeLast('/', "").trim('/')
+            else -> ""
+        }
+        if (rawDir.isBlank()) return "Almacenamiento local"
+        val isSdCard = fullPath != null &&
+            fullPath.startsWith("/storage/") &&
+            !fullPath.startsWith("/storage/emulated/")
+        val lastSeg = rawDir.substringAfterLast('/').trim().ifBlank { "Música" }
+        return if (isSdCard) "SD · $lastSeg" else lastSeg
     }
 
     private fun resolveAlbumArtUri(contentUri: Uri, albumId: Long, songId: String): String? {
@@ -560,6 +646,8 @@ class LocalMusicScanner(private val context: Context) {
                 } ?: 0L
         }.getOrDefault(0L)
     }
+
+    private fun Int.ifZero(fallback: Int): Int = if (this == 0) fallback else this
 
     private fun Cursor.getStringSafe(col: Int): String? {
         if (col < 0 || isNull(col)) return null

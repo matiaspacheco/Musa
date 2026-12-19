@@ -10,13 +10,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [
         SongEntity::class,
-        RadioStationEntity::class,
         PlaylistEntity::class,
         PlaylistSongEntity::class,
-        QueueItemEntity::class,
-        DownloadEntity::class
+        QueueItemEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class MusaDatabase : RoomDatabase() {
@@ -50,27 +48,6 @@ abstract class MusaDatabase : RoomDatabase() {
                     )
                     """.trimIndent()
                 )
-                db.execSQL(
-                    """
-                    INSERT OR IGNORE INTO radio_stations (
-                        id, kind, name, subtitle, streamUrl, frequencyKhz, artworkUrl,
-                        formatLabel, isFavorite, playCount, lastPlayedAt, dateAdded
-                    )
-                    SELECT
-                        id, 'ONLINE', title, artist, COALESCE(remoteUrl, uri), 0, artworkUri,
-                        mimeType, isFavorite, playCount, lastPlayedAt, dateAdded
-                    FROM songs
-                    WHERE sourceType = 'RADIO_LIVE'
-                    """.trimIndent()
-                )
-                db.execSQL(
-                    """
-                    DELETE FROM songs
-                    WHERE sourceType = 'RADIO_LIVE'
-                      AND id NOT IN (SELECT DISTINCT songId FROM playlist_songs)
-                    """.trimIndent()
-                )
-                db.execSQL("UPDATE songs SET inLibrary = 0 WHERE sourceType = 'RADIO_LIVE'")
             }
         }
 
@@ -98,46 +75,86 @@ abstract class MusaDatabase : RoomDatabase() {
                     )
                     """.trimIndent()
                 )
+                db.execSQL("DROP TABLE IF EXISTS radio_stations")
+                db.execSQL("ALTER TABLE radio_stations_new RENAME TO radio_stations")
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 1. Recrear tabla songs solo con columnas locales, índices y metadatos incrementales
                 db.execSQL(
                     """
-                    INSERT OR IGNORE INTO radio_stations_new (
-                        id, name, subtitle, streamUrl, artworkUrl, formatLabel,
-                        isFavorite, isCustom, playCount, lastPlayedAt, dateAdded
+                    CREATE TABLE IF NOT EXISTS songs_local (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        uri TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        artist TEXT NOT NULL,
+                        album TEXT NOT NULL,
+                        durationMs INTEGER NOT NULL,
+                        artworkUri TEXT,
+                        localPath TEXT,
+                        folderName TEXT NOT NULL DEFAULT 'Almacenamiento local',
+                        isFavorite INTEGER NOT NULL DEFAULT 0,
+                        playCount INTEGER NOT NULL DEFAULT 0,
+                        lastPlayedAt INTEGER NOT NULL DEFAULT 0,
+                        dateAdded INTEGER NOT NULL DEFAULT 0,
+                        lastModified INTEGER NOT NULL DEFAULT 0,
+                        fileSizeBytes INTEGER NOT NULL DEFAULT 0,
+                        bitrateKbps INTEGER NOT NULL DEFAULT 0,
+                        sampleRateHz INTEGER NOT NULL DEFAULT 0,
+                        mimeType TEXT NOT NULL DEFAULT 'audio/mpeg',
+                        isAvailable INTEGER NOT NULL DEFAULT 1,
+                        inLibrary INTEGER NOT NULL DEFAULT 1
+                    )
+                    """.trimIndent()
+                )
+
+                // Conservar archivos locales y archivos previamente descargados en disco local
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO songs_local (
+                        id, uri, title, artist, album, durationMs, artworkUri, localPath,
+                        folderName, isFavorite, playCount, lastPlayedAt, dateAdded, lastModified,
+                        fileSizeBytes, bitrateKbps, sampleRateHz, mimeType, isAvailable, inLibrary
                     )
                     SELECT
                         id,
-                        name,
-                        subtitle,
-                        COALESCE(streamUrl, ''),
-                        artworkUrl,
-                        formatLabel,
-                        isFavorite,
-                        CASE WHEN id LIKE 'radio_custom_%' THEN 1 ELSE 0 END,
-                        playCount,
-                        lastPlayedAt,
-                        dateAdded
-                    FROM radio_stations
-                    WHERE kind = 'ONLINE'
-                      AND streamUrl IS NOT NULL
-                      AND TRIM(streamUrl) != ''
+                        CASE
+                            WHEN sourceType = 'DOWNLOADED' AND localPath IS NOT NULL AND TRIM(localPath) != ''
+                            THEN localPath
+                            ELSE uri
+                        END,
+                        title, artist, album, durationMs, artworkUri, localPath,
+                        'Almacenamiento local',
+                        isFavorite, playCount, lastPlayedAt, dateAdded, 0,
+                        fileSizeBytes, bitrateKbps, sampleRateHz, mimeType, isAvailable, inLibrary
+                    FROM songs
+                    WHERE sourceType = 'LOCAL'
+                       OR (sourceType = 'DOWNLOADED' AND localPath IS NOT NULL AND TRIM(localPath) != '')
                     """.trimIndent()
                 )
-                db.execSQL("DROP TABLE radio_stations")
-                db.execSQL("ALTER TABLE radio_stations_new RENAME TO radio_stations")
-                db.execSQL(
-                    """
-                    DELETE FROM songs
-                    WHERE sourceType NOT IN ('LOCAL', 'ARCHIVE_ORG', 'CUSTOM_STREAM', 'DOWNLOADED', 'RADIO_LIVE')
-                      AND id NOT IN (SELECT DISTINCT songId FROM playlist_songs)
-                    """.trimIndent()
-                )
-                db.execSQL(
-                    """
-                    UPDATE songs
-                    SET isAvailable = 0, inLibrary = 0
-                    WHERE sourceType NOT IN ('LOCAL', 'ARCHIVE_ORG', 'CUSTOM_STREAM', 'DOWNLOADED', 'RADIO_LIVE')
-                    """.trimIndent()
-                )
+
+                // Limpiar referencias huérfanas de pistas online/radio en playlists y cola
+                db.execSQL("DELETE FROM playlist_songs WHERE songId NOT IN (SELECT id FROM songs_local)")
+                db.execSQL("DELETE FROM playback_queue WHERE songId NOT IN (SELECT id FROM songs_local)")
+
+                db.execSQL("DROP TABLE songs")
+                db.execSQL("ALTER TABLE songs_local RENAME TO songs")
+
+                // Crear índices para consultas rápidas y ordenamiento instantáneo
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_songs_isAvailable_inLibrary ON songs (isAvailable, inLibrary)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_songs_artist ON songs (artist)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_songs_album ON songs (album)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_songs_folderName ON songs (folderName)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_songs_isFavorite ON songs (isFavorite)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_songs_dateAdded ON songs (dateAdded)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_songs_lastPlayedAt ON songs (lastPlayedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_songs_playCount ON songs (playCount)")
+
+                // 2. Eliminar tablas online obsoletas
+                db.execSQL("DROP TABLE IF EXISTS radio_stations")
+                db.execSQL("DROP TABLE IF EXISTS downloads")
             }
         }
 
@@ -150,7 +167,7 @@ abstract class MusaDatabase : RoomDatabase() {
                     context.applicationContext,
                     MusaDatabase::class.java,
                     "musa_music.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

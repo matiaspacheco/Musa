@@ -17,11 +17,11 @@ import java.util.concurrent.CopyOnWriteArraySet
 /**
  * Envoltorio de Player para MediaSession que garantiza:
  * 1. Duración válida en getDuration(), getContentDuration(), getMediaMetadata() y getCurrentTimeline() (Window + Period)
- *    para pistas finitas (especialmente MP3 locales), manteniendo C.TIME_UNSET para streams en vivo.
+ *    para pistas locales (especialmente MP3 VBR/CBR).
  * 2. Capacidad de búsqueda (COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM / ACTION_SEEK_TO) y clamping en todos los métodos seekTo.
  * 3. Orden de despacho consistente hacia MediaSession (metadatos + timeline + comandos antes del estado PLAYING/READY)
  *    para que Android MediaStyle muestre la barra de progreso y controles desde el inicio.
- * 4. Propagación limpia de posición/velocidad sin sobrescribir duración resuelta cuando llegan tags ID3 o ICY.
+ * 4. Propagación limpia de posición/velocidad sin sobrescribir duración resuelta cuando llegan tags ID3.
  */
 @OptIn(UnstableApi::class)
 class MusaSessionPlayer(delegate: Player) : ForwardingPlayer(delegate) {

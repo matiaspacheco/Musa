@@ -91,7 +91,6 @@ fun SettingsScreen(
     onPickAllowedFolder: () -> Unit,
     onRescanLibrary: () -> Unit,
     onOpenEqualizer: () -> Unit,
-    onOpenDownloads: () -> Unit,
     onOpenAbout: () -> Unit,
     onResetPreferences: () -> Unit
 ) {
@@ -131,7 +130,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Tema oscuro", fontWeight = FontWeight.SemiBold)
                         Text(
-                            "El tema claro blanco es el diseño principal de referencia",
+                            "El tema claro blanco-lavanda es el diseño principal",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -145,7 +144,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Animaciones fluidas", fontWeight = FontWeight.SemiBold)
                         Text(
-                            "Transiciones de portadas, visualizador y listas",
+                            "Rotación del vinilo, portadas, onda FFT y listas",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -193,7 +192,7 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Text(
-                                    text = "Solo aplica a archivos locales. Conserva playlists y música online.",
+                                    text = "Solo aplica a archivos locales. Conserva playlists y favoritos.",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -493,19 +492,14 @@ fun SettingsScreen(
 
             SettingsCard {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Audio y almacenamiento", fontWeight = FontWeight.SemiBold)
+                    Text("Audio y biblioteca local", fontWeight = FontWeight.SemiBold)
                     Text(
-                        text = "$totalSongsCount pistas registradas • ${FormatUtils.formatBytes(storageBytes)} en descargas offline",
+                        text = "$totalSongsCount canciones locales • ${FormatUtils.formatBytes(storageBytes)} en almacenamiento",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(onClick = onOpenEqualizer, modifier = Modifier.weight(1f)) {
-                            Text("Ecualizador")
-                        }
-                        OutlinedButton(onClick = onOpenDownloads, modifier = Modifier.weight(1f)) {
-                            Text("Descargas")
-                        }
+                    OutlinedButton(onClick = onOpenEqualizer, modifier = Modifier.fillMaxWidth()) {
+                        Text("Abrir ecualizador de 10 bandas")
                     }
                 }
             }

@@ -3,9 +3,7 @@ package com.example
 import android.app.Application
 import com.example.core.prefs.UserPreferencesRepository
 import com.example.data.database.MusaDatabase
-import com.example.data.downloads.DownloadManagerRepository
 import com.example.data.local.LocalMusicScanner
-import com.example.data.remote.OnlineMusicRepository
 import com.example.data.repository.MusaRepository
 import com.example.service.MusaAudioEffectsManager
 import com.example.service.MusaEqualizerAudioProcessor
@@ -17,16 +15,10 @@ class MusaApplication : Application() {
     val database: MusaDatabase by lazy { MusaDatabase.getInstance(this) }
     val preferencesRepository: UserPreferencesRepository by lazy { UserPreferencesRepository(this) }
     val localScanner: LocalMusicScanner by lazy { LocalMusicScanner(this) }
-    val onlineMusicRepository: OnlineMusicRepository by lazy { OnlineMusicRepository() }
-    val downloadManagerRepository: DownloadManagerRepository by lazy {
-        DownloadManagerRepository(this, database.musaDao())
-    }
     val repository: MusaRepository by lazy {
         MusaRepository(
             dao = database.musaDao(),
             localScanner = localScanner,
-            onlineRepo = onlineMusicRepository,
-            downloadRepo = downloadManagerRepository,
             preferencesRepo = preferencesRepository
         )
     }

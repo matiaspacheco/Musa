@@ -23,11 +23,8 @@ import com.example.data.database.MusaDatabase
 import com.example.data.database.PlaylistEntity
 import com.example.data.database.PlaylistSongEntity
 import com.example.data.database.SongEntity
-import com.example.data.downloads.DownloadManagerRepository
 import com.example.data.local.LibraryFilterConfig
 import com.example.data.local.LocalMusicScanner
-import com.example.data.model.TrackSourceType
-import com.example.data.remote.OnlineMusicRepository
 import com.example.data.repository.MusaRepository
 import com.example.features.settings.SettingsScreen
 import com.example.ui.theme.MusaTheme
@@ -103,6 +100,7 @@ class LibraryFilterAndScannerTest {
                 MediaStore.Audio.Media.SIZE,
                 MediaStore.Audio.Media.MIME_TYPE,
                 MediaStore.Audio.Media.DATE_ADDED,
+                MediaStore.Audio.Media.DATE_MODIFIED,
                 MediaStore.Audio.Media.DISPLAY_NAME,
                 MediaStore.Audio.Media.IS_MUSIC,
                 MediaStore.Audio.Media.IS_RINGTONE,
@@ -133,6 +131,7 @@ class LibraryFilterAndScannerTest {
                         r.durationMs,
                         r.sizeBytes,
                         r.mimeType,
+                        1700000000L,
                         1700000000L,
                         r.displayName,
                         r.isMusic,
@@ -236,23 +235,9 @@ class LibraryFilterAndScannerTest {
         val scanner = LocalMusicScanner(context)
         val repo = MusaRepository(
             dao = db.musaDao(),
-            localScanner = scanner,
-            onlineRepo = OnlineMusicRepository(),
-            downloadRepo = DownloadManagerRepository(context, db.musaDao())
+            localScanner = scanner
         )
 
-        // Preserve online track & playlist across scans (Rule 6)
-        val onlineSong = SongEntity(
-            id = "archive_test_1",
-            uri = "https://archive.org/download/test/track.mp3",
-            title = "Online CC Song",
-            artist = "Archive Artist",
-            album = "Public Domain",
-            durationMs = 180_000L,
-            sourceType = TrackSourceType.ARCHIVE_ORG.name,
-            remoteUrl = "https://archive.org/download/test/track.mp3"
-        )
-        db.musaDao().upsertSong(onlineSong)
         val playlistId = db.musaDao().insertPlaylist(PlaylistEntity(name = "Favoritas MUSA"))
 
         // 1) Default scan
@@ -265,7 +250,6 @@ class LibraryFilterAndScannerTest {
         val afterDefaultLocal = db.musaDao().observeLocalLibrarySongs().first()
         val defaultLocalIds = afterDefaultLocal.map { it.id }.toSet()
         assertEquals(setOf("local_1", "local_2", "local_3", "local_4"), defaultLocalIds)
-        assertEquals(setOf("archive_test_1"), db.musaDao().observeOnlineLibrarySongs().first().map { it.id }.toSet())
         // Add local_1 to playlist and confirm playlist survives later filter changes
         db.musaDao().insertPlaylistSong(PlaylistSongEntity(playlistId = playlistId, songId = "local_1", sortOrder = 0))
 
@@ -276,7 +260,6 @@ class LibraryFilterAndScannerTest {
         ).getOrThrow()
         val afterNoOggOpus = db.musaDao().observeLocalLibrarySongs().first().map { it.id }.toSet()
         assertEquals(setOf("local_1", "local_4"), afterNoOggOpus)
-        assertEquals(setOf("archive_test_1"), db.musaDao().observeOnlineLibrarySongs().first().map { it.id }.toSet())
 
         // 3) Re-enable WhatsApp Audio (not Voice Notes!), Telegram, Recordings, Podcasts, custom allowed & custom excluded folder
         repo.scanLocalLibrary(
@@ -301,8 +284,6 @@ class LibraryFilterAndScannerTest {
         assertTrue(afterCustom.contains("local_14")) // Podcasts allowed when includePodcasts=true
         assertTrue(afterCustom.contains("local_22")) // MiMusicaPersonal allowed manually
         assertFalse(afterCustom.contains("local_4")) // Download excluded by customExcludedFolders
-        assertFalse(afterCustom.contains("archive_test_1")) // Online song never enters LocalLibrary
-        assertEquals(setOf("archive_test_1"), db.musaDao().observeOnlineLibrarySongs().first().map { it.id }.toSet())
 
         // Playlist still exists with local_1 intact
         val playlists = db.musaDao().observePlaylists().first()
@@ -369,7 +350,6 @@ class LibraryFilterAndScannerTest {
                     onPickAllowedFolder = {},
                     onRescanLibrary = {},
                     onOpenEqualizer = {},
-                    onOpenDownloads = {},
                     onOpenAbout = {},
                     onResetPreferences = {}
                 )

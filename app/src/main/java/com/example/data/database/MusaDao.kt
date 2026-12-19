@@ -10,50 +10,39 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface MusaDao {
-    // --- LocalLibrary (exclusively physical files on phone/SD card) ---
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND inLibrary = 1 AND sourceType = 'LOCAL' ORDER BY title COLLATE NOCASE ASC")
+    // --- Biblioteca Local (exclusivamente archivos físicos en almacenamiento interno / SD / SAF) ---
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND inLibrary = 1 ORDER BY title COLLATE NOCASE ASC")
     fun observeLocalLibrarySongs(): Flow<List<SongEntity>>
 
-    // --- OnlineLibrary (saved/cached online tracks, strictly separated from LocalLibrary and RadioLibrary) ---
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND inLibrary = 1 AND sourceType IN ('ARCHIVE_ORG', 'CUSTOM_STREAM') ORDER BY dateAdded DESC")
-    fun observeOnlineLibrarySongs(): Flow<List<SongEntity>>
-
-    // --- Available music songs across Local + Online + Downloads (excluding radios, used for playback metadata refresh & playlist picker) ---
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND sourceType IN ('LOCAL', 'ARCHIVE_ORG', 'CUSTOM_STREAM', 'DOWNLOADED') ORDER BY title COLLATE NOCASE ASC")
-    fun observeAllSongs(): Flow<List<SongEntity>>
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 ORDER BY title COLLATE NOCASE ASC")
+    fun observeAllAvailableSongs(): Flow<List<SongEntity>>
 
     @Query("SELECT * FROM songs ORDER BY title COLLATE NOCASE ASC")
     fun observeAllSongsIncludingUnavailable(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND ((sourceType = 'LOCAL' AND inLibrary = 1) OR sourceType = 'DOWNLOADED') ORDER BY title COLLATE NOCASE ASC")
-    fun observeOfflineSongs(): Flow<List<SongEntity>>
-
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND isFavorite = 1 AND sourceType IN ('LOCAL', 'ARCHIVE_ORG', 'CUSTOM_STREAM', 'DOWNLOADED') ORDER BY title COLLATE NOCASE ASC")
+    @Query("SELECT * FROM songs WHERE isFavorite = 1 ORDER BY isAvailable DESC, title COLLATE NOCASE ASC")
     fun observeFavorites(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND lastPlayedAt > 0 AND sourceType IN ('LOCAL', 'ARCHIVE_ORG', 'CUSTOM_STREAM', 'DOWNLOADED') ORDER BY lastPlayedAt DESC LIMIT 40")
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND lastPlayedAt > 0 ORDER BY lastPlayedAt DESC LIMIT 50")
     fun observeRecentlyPlayed(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND playCount > 0 AND sourceType IN ('LOCAL', 'ARCHIVE_ORG', 'CUSTOM_STREAM', 'DOWNLOADED') ORDER BY playCount DESC LIMIT 40")
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND playCount > 0 ORDER BY playCount DESC LIMIT 50")
     fun observeMostPlayed(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND inLibrary = 1 AND sourceType IN ('LOCAL', 'ARCHIVE_ORG', 'CUSTOM_STREAM', 'DOWNLOADED') ORDER BY dateAdded DESC LIMIT 40")
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND inLibrary = 1 ORDER BY dateAdded DESC LIMIT 50")
     fun observeRecentlyAdded(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND isDownloaded = 1 ORDER BY dateAdded DESC")
-    fun observeDownloadedSongs(): Flow<List<SongEntity>>
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND inLibrary = 0 ORDER BY title COLLATE NOCASE ASC")
+    fun observeHiddenFromLibrarySongs(): Flow<List<SongEntity>>
 
     @Query("SELECT * FROM songs WHERE id = :id LIMIT 1")
     suspend fun getSongById(id: String): SongEntity?
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND inLibrary = 1 AND sourceType = 'LOCAL'")
+    @Query("SELECT * FROM songs WHERE isAvailable = 1 AND inLibrary = 1")
     suspend fun getLocalLibrarySnapshot(): List<SongEntity>
 
-    @Query("SELECT * FROM songs WHERE isAvailable = 1")
+    @Query("SELECT * FROM songs")
     suspend fun getAllSongsSnapshot(): List<SongEntity>
-
-    @Query("SELECT * FROM songs WHERE sourceType IN (:sourceTypes)")
-    suspend fun getSongsBySourceTypes(sourceTypes: List<String>): List<SongEntity>
 
     @Query("SELECT DISTINCT songId FROM playlist_songs")
     suspend fun getPlaylistReferencedSongIds(): List<String>
@@ -80,6 +69,9 @@ interface MusaDao {
     @Query("UPDATE songs SET inLibrary = :inLibrary WHERE id = :songId")
     suspend fun setInLibrary(songId: String, inLibrary: Boolean)
 
+    @Query("UPDATE songs SET inLibrary = 1 WHERE isAvailable = 1")
+    suspend fun restoreAllAvailableToLibrary()
+
     @Query("UPDATE songs SET playCount = playCount + 1, lastPlayedAt = :playedAt WHERE id = :songId")
     suspend fun recordPlay(songId: String, playedAt: Long = System.currentTimeMillis())
 
@@ -95,19 +87,57 @@ interface MusaDao {
     @Query("DELETE FROM playback_queue WHERE songId IN (:ids)")
     suspend fun removeSongIdsFromQueue(ids: List<String>)
 
-    @Query("DELETE FROM downloads WHERE songId IN (:songIds) AND status = 'COMPLETED'")
-    suspend fun deleteCompletedDownloadsBySongIds(songIds: List<String>)
+    @Query("SELECT playlistId, sortOrder FROM playlist_songs WHERE songId = :songId")
+    suspend fun getPlaylistLinksForSong(songId: String): List<PlaylistLinkRow>
 
+    @Query("UPDATE OR IGNORE playlist_songs SET songId = :newSongId WHERE songId = :oldSongId")
+    suspend fun migratePlaylistReferences(oldSongId: String, newSongId: String)
+
+    @Query("DELETE FROM playlist_songs WHERE songId = :oldSongId")
+    suspend fun deletePlaylistReferencesForSong(oldSongId: String)
+
+    /**
+     * Sincroniza biblioteca local de forma segura:
+     * - Actualiza metadatos conservando favoritos, reproducciones, fecha original y estado inLibrary
+     *   (a menos que `restoreHiddenOnManualScan` sea true en un escaneo manual completo).
+     * - Detecta archivos movidos o reindexados con otro ID y recupera favoritos/playlists.
+     * - Marca como no disponibles (sin borrar) las canciones que estén en playlists o favoritos.
+     * - Elimina de la tabla y de la cola los registros fantasma sin referencias.
+     */
     @Transaction
-    suspend fun syncLocalAndDownloadedLibrary(
+    suspend fun syncLocalLibrary(
         activeSongs: List<SongEntity>,
-        missingSongIds: List<String>
+        missingSongIds: List<String>,
+        restoreHiddenOnManualScan: Boolean = false
     ): Int {
+        val allExisting = getAllSongsSnapshot()
+        val existingById = allExisting.associateBy { it.id }
+        val referencedInPlaylists = getPlaylistReferencedSongIds().toSet()
+
+        val activeIds = activeSongs.mapTo(HashSet(activeSongs.size)) { it.id }
+        val unmatchedMissing = missingSongIds
+            .distinct()
+            .filter { it !in activeIds }
+            .mapNotNull { existingById[it] }
+            .toMutableList()
+
+        // Índice rápido por firma de archivo (tamaño + duración redondeada a segundo) para recuperar archivos movidos
+        fun fileSignature(s: SongEntity): String? {
+            if (s.fileSizeBytes <= 0L || s.durationMs <= 0L) return null
+            val durSec = s.durationMs / 1000L
+            return "${s.fileSizeBytes}|$durSec|${s.title.trim().lowercase()}"
+        }
+
+        val movedCandidatesBySig = unmatchedMissing
+            .mapNotNull { old -> fileSignature(old)?.let { it to old } }
+            .groupBy({ it.first }, { it.second })
+            .mapValues { it.value.toMutableList() }
+
+        val migratedOldIds = mutableSetOf<String>()
+
         for (item in activeSongs) {
-            val existing = getSongById(item.id)
-            if (existing == null) {
-                insertSongIgnore(item.copy(isAvailable = true, inLibrary = true))
-            } else {
+            val existing = existingById[item.id]
+            if (existing != null) {
                 updateSong(
                     item.copy(
                         isFavorite = existing.isFavorite,
@@ -115,61 +145,67 @@ interface MusaDao {
                         lastPlayedAt = existing.lastPlayedAt,
                         dateAdded = existing.dateAdded,
                         isAvailable = true,
-                        inLibrary = existing.inLibrary
+                        inLibrary = if (restoreHiddenOnManualScan) true else existing.inLibrary
                     )
                 )
+            } else {
+                // Intentar recuperar asociación si el archivo se movió o cambió de ID en MediaStore
+                val sig = fileSignature(item)
+                val recovered = sig?.let { movedCandidatesBySig[it]?.removeFirstOrNull() }
+                if (recovered != null) {
+                    insertSongIgnore(
+                        item.copy(
+                            isFavorite = recovered.isFavorite,
+                            playCount = recovered.playCount,
+                            lastPlayedAt = recovered.lastPlayedAt,
+                            dateAdded = recovered.dateAdded,
+                            isAvailable = true,
+                            inLibrary = if (restoreHiddenOnManualScan) true else recovered.inLibrary
+                        )
+                    )
+                    if (recovered.id in referencedInPlaylists) {
+                        migratePlaylistReferences(recovered.id, item.id)
+                        deletePlaylistReferencesForSong(recovered.id)
+                    }
+                    migratedOldIds += recovered.id
+                } else {
+                    insertSongIgnore(item.copy(isAvailable = true, inLibrary = true))
+                }
             }
         }
 
-        if (missingSongIds.isEmpty()) return 0
-
-        val distinctMissing = missingSongIds.distinct()
-        val referencedInPlaylists = getPlaylistReferencedSongIds().toSet()
-        val inPlaylists = distinctMissing.filter { it in referencedInPlaylists }
-        val notInPlaylists = distinctMissing.filter { it !in referencedInPlaylists }
-
-        if (inPlaylists.isNotEmpty()) {
-            markSongsUnavailable(inPlaylists)
-        }
-        if (notInPlaylists.isNotEmpty()) {
-            deleteSongsByIds(notInPlaylists)
+        if (migratedOldIds.isNotEmpty()) {
+            deleteSongsByIds(migratedOldIds.toList())
+            removeSongIdsFromQueue(migratedOldIds.toList())
         }
 
-        removeSongIdsFromQueue(distinctMissing)
-        deleteCompletedDownloadsBySongIds(distinctMissing)
-        return distinctMissing.size
+        val remainingMissingIds = missingSongIds
+            .distinct()
+            .filter { it !in activeIds && it !in migratedOldIds }
+
+        if (remainingMissingIds.isEmpty()) return migratedOldIds.size
+
+        val keepUnavailable = mutableListOf<String>()
+        val deleteCompletely = mutableListOf<String>()
+        for (id in remainingMissingIds) {
+            val old = existingById[id] ?: continue
+            if (id in referencedInPlaylists || old.isFavorite) {
+                keepUnavailable += id
+            } else {
+                deleteCompletely += id
+            }
+        }
+
+        if (keepUnavailable.isNotEmpty()) {
+            markSongsUnavailable(keepUnavailable)
+        }
+        if (deleteCompletely.isNotEmpty()) {
+            deleteSongsByIds(deleteCompletely)
+        }
+
+        removeSongIdsFromQueue(remainingMissingIds)
+        return remainingMissingIds.size
     }
-
-    // --- RadioLibrary (exclusively Online Radio, strictly independent from LocalLibrary & OnlineLibrary) ---
-    @Query("SELECT * FROM radio_stations ORDER BY isFavorite DESC, lastPlayedAt DESC, name COLLATE NOCASE ASC")
-    fun observeAllRadioStations(): Flow<List<RadioStationEntity>>
-
-    @Query("SELECT * FROM radio_stations WHERE isFavorite = 1 ORDER BY lastPlayedAt DESC, name COLLATE NOCASE ASC")
-    fun observeFavoriteRadioStations(): Flow<List<RadioStationEntity>>
-
-    @Query("SELECT * FROM radio_stations WHERE lastPlayedAt > 0 ORDER BY lastPlayedAt DESC LIMIT 30")
-    fun observeRecentRadioStations(): Flow<List<RadioStationEntity>>
-
-    @Query("SELECT * FROM radio_stations WHERE isCustom = 1 ORDER BY dateAdded DESC")
-    fun observeCustomRadioStations(): Flow<List<RadioStationEntity>>
-
-    @Query("SELECT * FROM radio_stations WHERE id = :id LIMIT 1")
-    suspend fun getRadioStationById(id: String): RadioStationEntity?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertRadioStation(station: RadioStationEntity)
-
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertRadioStationIgnore(station: RadioStationEntity): Long
-
-    @Query("UPDATE radio_stations SET isFavorite = :favorite WHERE id = :stationId")
-    suspend fun setRadioFavorite(stationId: String, favorite: Boolean)
-
-    @Query("UPDATE radio_stations SET playCount = playCount + 1, lastPlayedAt = :playedAt WHERE id = :stationId")
-    suspend fun recordRadioPlay(stationId: String, playedAt: Long = System.currentTimeMillis())
-
-    @Query("DELETE FROM radio_stations WHERE id = :stationId")
-    suspend fun deleteRadioStationById(stationId: String)
 
     // --- Playlists ---
     @Query("SELECT * FROM playlists ORDER BY updatedAt DESC")
@@ -213,7 +249,7 @@ interface MusaDao {
     suspend fun removeSongFromPlaylistAndCleanup(playlistId: Long, songId: String) {
         removeSongFromPlaylist(playlistId, songId)
         val song = getSongById(songId)
-        if (song != null && !song.isAvailable && countPlaylistReferencesForSong(songId) == 0) {
+        if (song != null && !song.isAvailable && !song.isFavorite && countPlaylistReferencesForSong(songId) == 0) {
             deleteSongById(songId)
         }
     }
@@ -259,17 +295,9 @@ interface MusaDao {
             insertQueueItems(songIds.mapIndexed { idx, id -> QueueItemEntity(position = idx, songId = id) })
         }
     }
-
-    // --- Downloads ---
-    @Query("SELECT * FROM downloads ORDER BY updatedAt DESC")
-    fun observeDownloads(): Flow<List<DownloadEntity>>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertDownload(download: DownloadEntity)
-
-    @Query("SELECT * FROM downloads WHERE id = :id LIMIT 1")
-    suspend fun getDownloadById(id: String): DownloadEntity?
-
-    @Query("DELETE FROM downloads WHERE id = :id")
-    suspend fun deleteDownload(id: String)
 }
+
+data class PlaylistLinkRow(
+    val playlistId: Long,
+    val sortOrder: Int
+)

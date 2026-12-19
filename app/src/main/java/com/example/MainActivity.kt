@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -53,13 +54,10 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.model.Track
 import com.example.features.about.AboutScreen
-import com.example.features.downloads.DownloadsScreen
 import com.example.features.equalizer.EqualizerScreen
 import com.example.features.library.LibraryScreen
-import com.example.features.online.OnlineMusicScreen
 import com.example.features.player.FullPlayerScreen
 import com.example.features.playlists.PlaylistsScreen
-import com.example.features.radio.RadioScreen
 import com.example.features.settings.SettingsScreen
 import com.example.features.splash.SplashScreen
 import com.example.ui.components.DuplicateManagerDialog
@@ -76,9 +74,6 @@ object MusaRoutes {
     const val LIBRARY = "library"
     const val PLAYER = "player"
     const val PLAYLISTS = "playlists"
-    const val RADIO = "radio"
-    const val ONLINE = "online"
-    const val DOWNLOADS = "downloads"
     const val EQUALIZER = "equalizer"
     const val SETTINGS = "settings"
     const val ABOUT = "about"
@@ -88,23 +83,23 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        applyImmersiveMode(window)
+        applySystemBarsStyle(window)
         setContent {
             MusaAppRoot(
-                onEnforceImmersive = { applyImmersiveMode(window) }
+                onEnforceSystemBars = { applySystemBarsStyle(window) }
             )
         }
     }
 
     override fun onResume() {
         super.onResume()
-        applyImmersiveMode(window)
+        applySystemBarsStyle(window)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            applyImmersiveMode(window)
+            applySystemBarsStyle(window)
         }
     }
 
@@ -118,7 +113,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    private fun applyImmersiveMode(targetWindow: Window) {
+    private fun applySystemBarsStyle(targetWindow: Window) {
         WindowCompat.setDecorFitsSystemWindows(targetWindow, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             targetWindow.attributes = targetWindow.attributes.apply {
@@ -135,7 +130,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun MusaAppRoot(
-    onEnforceImmersive: () -> Unit = {},
+    onEnforceSystemBars: () -> Unit = {},
     viewModel: MusaViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -144,38 +139,22 @@ fun MusaAppRoot(
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val equalizerState by viewModel.equalizerState.collectAsStateWithLifecycle()
     val allSongs by viewModel.allSongs.collectAsStateWithLifecycle()
-    val onlineLibrarySongs by viewModel.onlineLibrarySongs.collectAsStateWithLifecycle()
     val allAvailableMusicSongs by viewModel.allAvailableMusicSongs.collectAsStateWithLifecycle()
-    val favoriteRadioStations by viewModel.favoriteRadioStations.collectAsStateWithLifecycle()
-    val recentRadioStations by viewModel.recentRadioStations.collectAsStateWithLifecycle()
+    val folders by viewModel.folders.collectAsStateWithLifecycle()
     val filteredSongs by viewModel.filteredSongs.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
     val recentlyPlayed by viewModel.recentlyPlayed.collectAsStateWithLifecycle()
     val mostPlayed by viewModel.mostPlayed.collectAsStateWithLifecycle()
     val recentlyAdded by viewModel.recentlyAdded.collectAsStateWithLifecycle()
-    val downloadedSongs by viewModel.downloadedSongs.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
-    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val collectionFilter by viewModel.collectionFilter.collectAsStateWithLifecycle()
     val selectedArtist by viewModel.selectedArtist.collectAsStateWithLifecycle()
     val selectedAlbum by viewModel.selectedAlbum.collectAsStateWithLifecycle()
+    val selectedFolder by viewModel.selectedFolder.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
     val duplicateGroups by viewModel.duplicateGroups.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
-    val onlineTab by viewModel.onlineTab.collectAsStateWithLifecycle()
-    val onlineResults by viewModel.onlineResults.collectAsStateWithLifecycle()
-    val onlineLoading by viewModel.onlineLoading.collectAsStateWithLifecycle()
-    val onlineError by viewModel.onlineError.collectAsStateWithLifecycle()
-    val radioSectionTab by viewModel.radioSectionTab.collectAsStateWithLifecycle()
-    val radioSearchFilter by viewModel.radioSearchFilter.collectAsStateWithLifecycle()
-    val radioSearchResults by viewModel.radioSearchResults.collectAsStateWithLifecycle()
-    val popularRadios by viewModel.popularRadios.collectAsStateWithLifecycle()
-    val recommendedRadios by viewModel.recommendedRadios.collectAsStateWithLifecycle()
-    val radioLoading by viewModel.radioLoading.collectAsStateWithLifecycle()
-    val radioError by viewModel.radioError.collectAsStateWithLifecycle()
-    val customRadioValidating by viewModel.customRadioValidating.collectAsStateWithLifecycle()
-    val customRadioError by viewModel.customRadioError.collectAsStateWithLifecycle()
 
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
@@ -200,7 +179,7 @@ fun MusaAppRoot(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasAudioPermission = granted
-        onEnforceImmersive()
+        onEnforceSystemBars()
         if (granted) {
             viewModel.scanLocalLibrary(hasAudioPermission = true, force = true)
         }
@@ -209,13 +188,13 @@ fun MusaAppRoot(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        onEnforceImmersive()
+        onEnforceSystemBars()
     }
 
     val safImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        onEnforceImmersive()
+        onEnforceSystemBars()
         if (uris.isNotEmpty()) {
             viewModel.importAudioFiles(uris)
         }
@@ -224,7 +203,7 @@ fun MusaAppRoot(
     val pickAllowedFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
-        onEnforceImmersive()
+        onEnforceSystemBars()
         if (treeUri != null) {
             viewModel.addAllowedFolderFromTreeUri(treeUri)
         }
@@ -233,7 +212,7 @@ fun MusaAppRoot(
     val pickExcludedFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
-        onEnforceImmersive()
+        onEnforceSystemBars()
         if (treeUri != null) {
             viewModel.addExcludedFolderFromTreeUri(treeUri)
         }
@@ -247,7 +226,7 @@ fun MusaAppRoot(
                     audioPermission
                 ) == PackageManager.PERMISSION_GRANTED
                 hasAudioPermission = permNow
-                onEnforceImmersive()
+                onEnforceSystemBars()
                 viewModel.onAppResumed(permNow)
             }
         }
@@ -316,7 +295,7 @@ fun MusaAppRoot(
                     showDuplicatesDialog,
                     trackForOptions
                 ) {
-                    onEnforceImmersive()
+                    onEnforceSystemBars()
                 }
 
                 ModalNavigationDrawer(
@@ -334,6 +313,10 @@ fun MusaAppRoot(
                                     }
                                 }
                             },
+                            onSelectCollection = { key ->
+                                viewModel.clearSpecificFilters()
+                                viewModel.setCollectionFilterByKey(key)
+                            },
                             onCloseDrawer = {
                                 scope.launch { drawerState.close() }
                             }
@@ -343,11 +326,9 @@ fun MusaAppRoot(
                     Scaffold(
                         contentWindowInsets = WindowInsets(0),
                         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-                        containerColor = androidx.compose.material3.MaterialTheme.colorScheme.background
+                        containerColor = MaterialTheme.colorScheme.background
                     ) { _ ->
-                        Box(
-                            modifier = Modifier.fillMaxSize()
-                        ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
                             NavHost(
                                 navController = navController,
                                 startDestination = MusaRoutes.LIBRARY
@@ -362,6 +343,7 @@ fun MusaAppRoot(
                                         collectionFilter = collectionFilter,
                                         selectedArtist = selectedArtist,
                                         selectedAlbum = selectedAlbum,
+                                        selectedFolder = selectedFolder,
                                         isScanning = isScanning,
                                         animationsEnabled = preferences.animationsEnabled,
                                         hasAudioPermission = hasAudioPermission,
@@ -370,23 +352,19 @@ fun MusaAppRoot(
                                         onToggleSearchBar = { showSearchBar = it },
                                         onSearchQueryChange = viewModel::setSearchQuery,
                                         onSelectCollectionFilter = viewModel::setCollectionFilter,
-                                        onClearArtistAlbumFilter = {
-                                            viewModel.setArtistFilter(null)
-                                            viewModel.setAlbumFilter(null)
-                                        },
+                                        onClearArtistAlbumFilter = viewModel::clearSpecificFilters,
                                         onRequestAudioPermission = {
                                             audioPermissionLauncher.launch(audioPermission)
                                         },
                                         onImportAudioFiles = {
                                             safImportLauncher.launch(arrayOf("audio/*"))
                                         },
-                                        onOpenOnlineMusic = {
-                                            navController.navigate(MusaRoutes.ONLINE) { launchSingleTop = true }
-                                        },
                                         onPlayTrackAt = { idx ->
                                             viewModel.playTracks(filteredSongs, idx)
                                         },
                                         onTogglePlayPause = viewModel::togglePlayPause,
+                                        onSkipPrevious = viewModel::skipPrevious,
+                                        onSkipNext = viewModel::skipNext,
                                         onExpandPlayer = {
                                             navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
                                         },
@@ -417,6 +395,7 @@ fun MusaAppRoot(
                                         onCollapse = { navController.popBackStack() },
                                         onOpenTrackOptions = { track -> trackForOptions = track },
                                         onOpenQueueSheet = { showQueueSheet = true },
+                                        onToggleFavorite = viewModel::toggleFavorite,
                                         onTogglePlayPause = viewModel::togglePlayPause,
                                         onSkipNext = viewModel::skipNext,
                                         onSkipPrevious = viewModel::skipPrevious,
@@ -454,135 +433,6 @@ fun MusaAppRoot(
                                     )
                                 }
 
-                                composable(MusaRoutes.RADIO) {
-                                    RadioScreen(
-                                        selectedTab = radioSectionTab,
-                                        searchFilter = radioSearchFilter,
-                                        exploreResults = radioSearchResults,
-                                        popularResults = popularRadios,
-                                        recommendedResults = recommendedRadios,
-                                        favoriteStations = favoriteRadioStations,
-                                        recentStations = recentRadioStations,
-                                        playbackState = playbackState,
-                                        isRadioLoading = radioLoading,
-                                        radioError = radioError,
-                                        isCustomRadioValidating = customRadioValidating,
-                                        customRadioError = customRadioError,
-                                        onBack = { navController.popBackStack() },
-                                        onSelectTab = viewModel::selectRadioSectionTab,
-                                        onUpdateFilter = viewModel::updateRadioFilter,
-                                        onSelectCategory = viewModel::selectRadioCategory,
-                                        onClearFilters = viewModel::clearRadioFilters,
-                                        onRefreshCurrentTab = {
-                                            when (radioSectionTab) {
-                                                com.example.ui.viewmodel.RadioSectionTab.EXPLORE ->
-                                                    viewModel.searchOnlineRadios(radioSearchFilter)
-                                                com.example.ui.viewmodel.RadioSectionTab.POPULAR ->
-                                                    viewModel.loadPopularRadios(force = true)
-                                                com.example.ui.viewmodel.RadioSectionTab.RECOMMENDED ->
-                                                    viewModel.loadRecommendedRadios(force = true)
-                                                else -> Unit
-                                            }
-                                        },
-                                        onPlayOnlineRadioResult = { item ->
-                                            viewModel.playOnlineRadioResult(item)
-                                            navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
-                                        },
-                                        onToggleOnlineResultFavorite = viewModel::toggleOnlineRadioFavorite,
-                                        onPlaySavedStation = { station ->
-                                            viewModel.playSavedRadioStation(station)
-                                            navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
-                                        },
-                                        onToggleStationFavorite = viewModel::toggleRadioStationFavorite,
-                                        onDeleteSavedStation = viewModel::deleteRadioStation,
-                                        onTogglePlayPause = viewModel::togglePlayPause,
-                                        onExpandFullPlayer = {
-                                            navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
-                                        },
-                                        onAddCustomOnlineRadio = { name, url, country, genre, artUrl, onSuccess ->
-                                            viewModel.addCustomOnlineRadio(
-                                                name = name,
-                                                streamUrl = url,
-                                                country = country,
-                                                genre = genre,
-                                                artworkUrl = artUrl,
-                                                playNow = true,
-                                                onSuccess = {
-                                                    onSuccess()
-                                                    navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
-                                                }
-                                            )
-                                        },
-                                        onClearCustomRadioError = viewModel::clearCustomRadioError
-                                    )
-                                }
-
-                                composable(MusaRoutes.ONLINE) {
-                                    OnlineMusicScreen(
-                                        selectedTab = onlineTab,
-                                        results = onlineResults,
-                                        savedOnlineTracks = onlineLibrarySongs,
-                                        isLoading = onlineLoading,
-                                        errorMessage = onlineError,
-                                        onBack = { navController.popBackStack() },
-                                        onOpenRadioSection = {
-                                            navController.navigate(MusaRoutes.RADIO) { launchSingleTop = true }
-                                        },
-                                        onSelectTab = viewModel::setOnlineTab,
-                                        onSearch = viewModel::searchOnline,
-                                        onPlayItem = { item ->
-                                            viewModel.playOnlineResult(item)
-                                            navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
-                                        },
-                                        onSaveItemToOnlineLibrary = viewModel::saveOnlineResultToLibrary,
-                                        onDownloadItem = viewModel::downloadOnlineResult,
-                                        onQueueItem = { item ->
-                                            val track = Track(
-                                                id = item.id,
-                                                uri = item.streamUrl,
-                                                title = item.title,
-                                                artist = item.artist,
-                                                album = item.album,
-                                                durationMs = item.durationMs,
-                                                artworkUri = item.artworkUrl,
-                                                sourceType = item.sourceType,
-                                                remoteUrl = item.streamUrl,
-                                                mimeType = item.formatLabel,
-                                                licenseName = item.licenseName,
-                                                inLibrary = false
-                                            )
-                                            viewModel.addToQueue(track)
-                                        },
-                                        onPlaySavedTrack = { track ->
-                                            viewModel.playSingleTrack(track)
-                                            navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
-                                        },
-                                        onQueueSavedTrack = viewModel::addToQueue,
-                                        onToggleFavoriteSavedTrack = viewModel::toggleFavorite,
-                                        onRemoveSavedTrack = viewModel::removeFromLibrary,
-                                        onAddCustomStream = { title, artist, url ->
-                                            viewModel.addCustomStream(title, artist, url)
-                                            navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
-                                        }
-                                    )
-                                }
-
-                                composable(MusaRoutes.DOWNLOADS) {
-                                    DownloadsScreen(
-                                        downloads = downloads,
-                                        downloadedTracks = downloadedSongs,
-                                        storageBytes = viewModel.getDownloadsStorageBytes(),
-                                        onBack = { navController.popBackStack() },
-                                        onCancel = viewModel::cancelDownload,
-                                        onRetry = viewModel::retryDownload,
-                                        onDelete = viewModel::deleteDownload,
-                                        onPlayOfflineTrack = { track ->
-                                            viewModel.playSingleTrack(track)
-                                            navController.navigate(MusaRoutes.PLAYER) { launchSingleTop = true }
-                                        }
-                                    )
-                                }
-
                                 composable(MusaRoutes.EQUALIZER) {
                                     EqualizerScreen(
                                         equalizerState = equalizerState,
@@ -602,7 +452,7 @@ fun MusaAppRoot(
                                 composable(MusaRoutes.SETTINGS) {
                                     SettingsScreen(
                                         preferences = preferences,
-                                        storageBytes = viewModel.getDownloadsStorageBytes(),
+                                        storageBytes = viewModel.getLocalStorageBytes(),
                                         totalSongsCount = allSongs.size,
                                         onBack = { navController.popBackStack() },
                                         onToggleDarkTheme = viewModel::setDarkTheme,
@@ -628,14 +478,12 @@ fun MusaAppRoot(
                                         onRescanLibrary = {
                                             viewModel.scanLocalLibrary(
                                                 hasAudioPermission = hasAudioPermission,
-                                                force = true
+                                                force = true,
+                                                restoreHiddenOnManualScan = true
                                             )
                                         },
                                         onOpenEqualizer = {
                                             navController.navigate(MusaRoutes.EQUALIZER) { launchSingleTop = true }
-                                        },
-                                        onOpenDownloads = {
-                                            navController.navigate(MusaRoutes.DOWNLOADS) { launchSingleTop = true }
                                         },
                                         onOpenAbout = {
                                             navController.navigate(MusaRoutes.ABOUT) { launchSingleTop = true }
@@ -665,6 +513,7 @@ fun MusaAppRoot(
                             currentSort = preferences.sortOrder,
                             artists = artists,
                             albums = albums,
+                            folders = folders,
                             onDismiss = { showLibraryOptions = false },
                             onToggleSearch = { showSearchBar = !showSearchBar },
                             onScanLocal = {
@@ -672,6 +521,17 @@ fun MusaAppRoot(
                                     viewModel.scanLocalLibrary(hasAudioPermission = true, force = true)
                                 } else {
                                     viewModel.scanLocalLibrary(hasAudioPermission = false, force = true)
+                                    audioPermissionLauncher.launch(audioPermission)
+                                }
+                            },
+                            onFullRescanRestore = {
+                                if (hasAudioPermission) {
+                                    viewModel.scanLocalLibrary(
+                                        hasAudioPermission = true,
+                                        force = true,
+                                        restoreHiddenOnManualScan = true
+                                    )
+                                } else {
                                     audioPermissionLauncher.launch(audioPermission)
                                 }
                             },
@@ -686,6 +546,10 @@ fun MusaAppRoot(
                             onSelectAlbum = { album ->
                                 viewModel.setCollectionFilter(LibraryCollectionFilter.ALL)
                                 viewModel.setAlbumFilter(album)
+                            },
+                            onSelectFolder = { folder ->
+                                viewModel.setCollectionFilter(LibraryCollectionFilter.ALL)
+                                viewModel.setFolderFilter(folder)
                             },
                             onFindDuplicates = {
                                 viewModel.detectDuplicates()
@@ -706,6 +570,7 @@ fun MusaAppRoot(
                             onPlayTrack = { tr -> viewModel.playSingleTrack(tr) },
                             onToggleFavorite = viewModel::toggleFavorite,
                             onAddToQueue = viewModel::addToQueue,
+                            onOpenQueue = { showQueueSheet = true },
                             onAddToPlaylist = viewModel::addSongToPlaylist,
                             onCreatePlaylistWithTrack = { name, tr ->
                                 viewModel.createPlaylist(name, tr)

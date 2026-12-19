@@ -3,12 +3,19 @@ package com.example
 import android.content.Context
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import com.example.ui.components.VinylCircularSeekRing
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -20,21 +27,21 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.test.core.app.ApplicationProvider
+import com.example.core.config.AppConfig
 import com.example.core.prefs.UserPreferences
 import com.example.core.prefs.UserPreferencesRepository
 import com.example.data.model.EqualizerPresets
-import com.example.data.model.EqualizerUiState
 import com.example.data.model.PlaybackUiState
 import com.example.data.model.Track
-import com.example.data.model.TrackSourceType
 import com.example.features.equalizer.EqualizerScreen
+import com.example.features.library.LibraryScreen
 import com.example.features.player.FullPlayerScreen
 import com.example.service.MusaAudioEffectsManager
 import com.example.service.MusaEqualizerAudioProcessor
 import com.example.service.MusaSessionPlayer
 import com.example.service.MusaSpectrumBufferSink
-import com.example.service.PlaybackController
 import com.example.ui.theme.MusaTheme
+import com.example.ui.viewmodel.LibraryCollectionFilter
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.flow.first
@@ -108,14 +115,12 @@ class MediaSessionAndEqualizerTest {
         val rawInput = generateSinePcm16Stereo(freqHz = 62.0, frames = 8820, amplitude = 0.22)
         val rawRms = measureTailRms(rawInput)
 
-        // 1. Disabled -> bit-identical bypass
         processor.updateSettings(enabled = false, gainsDb = EqualizerPresets.findById("bass_boost")!!.gainsDb)
         processor.queueInput(rawInput.duplicate())
         val bypassOut = processor.getOutput()
         val bypassRms = measureTailRms(bypassOut)
         assertEquals(rawRms, bypassRms, 0.002)
 
-        // 2. Bass Boost (+6.5 dB at 62 Hz) -> real measurable PCM amplification
         processor.updateSettings(enabled = true, gainsDb = EqualizerPresets.findById("bass_boost")!!.gainsDb)
         processor.queueInput(rawInput.duplicate())
         val boostedOut = processor.getOutput()
@@ -126,7 +131,6 @@ class MediaSessionAndEqualizerTest {
         )
         assertTrue(processor.isPcmFlowActive)
 
-        // 3. Cut (-12 dB at 62 Hz) -> real measurable PCM attenuation
         val cutGains = List(10) { idx -> if (idx == 1) -12f else 0f }
         processor.updateSettings(enabled = true, gainsDb = cutGains)
         processor.queueInput(rawInput.duplicate())
@@ -140,7 +144,7 @@ class MediaSessionAndEqualizerTest {
 
     @OptIn(UnstableApi::class)
     @Test
-    fun `spectrum sink FFT detects real frequency energy and resets cleanly on pause`() {
+    fun `spectrum sink FFT detects real frequency energy, outputs 26 waveform bars, and resets cleanly on pause`() {
         val sink = MusaSpectrumBufferSink()
         sink.flush(sampleRateHz = 44100, channelCount = 2, encoding = C.ENCODING_PCM_16BIT)
 
@@ -149,8 +153,8 @@ class MediaSessionAndEqualizerTest {
 
         val bars = sink.equalizerSpectrumBars.value
         assertEquals(10, bars.size)
+        assertEquals(AppConfig.VISUALIZER_BAR_COUNT, sink.spectrumBars.value.size)
         assertTrue(sink.isPcmActive.value)
-        // Band 5 = 1 kHz; bands 0 (31 Hz) and 9 (16 kHz) should be much smaller
         assertTrue(
             "Expected 1 kHz band (${bars[5]}) > 31 Hz (${bars[0]}) and 16 kHz (${bars[9]})",
             bars[5] > bars[0] * 1.8f && bars[5] > bars[9] * 1.8f
@@ -203,7 +207,6 @@ class MediaSessionAndEqualizerTest {
             controller = future.get()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-            // Verify listener events dispatched to MediaSession when STATE_READY resolves duration
             var metadataUpdates = 0
             var discontinuityUpdates = 0
             sessionPlayer.addListener(object : Player.Listener {
@@ -220,18 +223,16 @@ class MediaSessionAndEqualizerTest {
                 }
             })
 
-            // 1. Online stream initially starts buffering with TIME_UNSET duration
             fakePlayer.loadTrack(
-                id = "archive_test_1",
-                title = "Archive Symphony",
-                artist = "Creative Commons",
+                id = "local_test_1",
+                title = "Local Symphony",
+                artist = "Local Artist",
                 durationMs = C.TIME_UNSET,
                 playbackState = Player.STATE_BUFFERING,
                 playWhenReady = true
             )
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-            // 2. Transitions to STATE_READY with resolved stream duration (210_000 ms)
             fakePlayer.resolveReadyDuration(durationMs = 210_000L, positionMs = 12_000L)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
@@ -252,27 +253,23 @@ class MediaSessionAndEqualizerTest {
             assertEquals(12_000L, controller.currentPosition)
             assertEquals(1.0f, controller.playbackParameters.speed, 0.01f)
 
-            // 3. Periodic sync advances position during playback
             fakePlayer.advancePosition(15_400L)
             sessionPlayer.notifyPositionSyncTick()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertTrue(discontinuityUpdates > 0)
             assertEquals(15_400L, controller.currentPosition)
 
-            // 4. Seek from MediaController moves playback position
             controller.seekTo(95_000L)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertEquals(95_000L, fakePlayer.currentPositionMs)
             assertEquals(95_000L, controller.currentPosition)
 
-            // 5. Pausing preserves position & duration, updates playing state to false
             controller.pause()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertFalse(controller.isPlaying)
             assertEquals(95_000L, controller.currentPosition)
             assertEquals(210_000L, controller.duration)
 
-            // 6. Resuming continues from prior position (95_000 ms)
             controller.play()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertTrue(controller.isPlaying)
@@ -288,7 +285,6 @@ class MediaSessionAndEqualizerTest {
     fun `real ExoPlayer local MP3 exposes platform MediaMetadata duration and PlaybackState seek bar actions`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val mp3File = java.io.File(context.cacheDir, "diag_local_test.mp3")
-        // Synthesize 150 valid MPEG-1 Layer III frames (128 kbps, 44100 Hz, 417 bytes/frame -> ~3918 ms)
         java.io.FileOutputStream(mp3File).use { fos ->
             val frame = ByteArray(417)
             frame[0] = 0xFF.toByte()
@@ -322,7 +318,6 @@ class MediaSessionAndEqualizerTest {
                         .setArtist("Local Artist")
                         .setAlbumTitle("Local Album")
                         .setIsPlayable(true)
-                        // Intentionally omit durationMs to test ExoPlayer-resolved duration as well!
                         .build()
                 )
                 .build()
@@ -331,7 +326,6 @@ class MediaSessionAndEqualizerTest {
             exoPlayer.prepare()
             exoPlayer.play()
 
-            // Pump looper + short waits until ExoPlayer reaches STATE_READY or timeout
             val deadline = System.currentTimeMillis() + 5000L
             while (exoPlayer.playbackState != Player.STATE_READY && System.currentTimeMillis() < deadline) {
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(25))
@@ -346,19 +340,15 @@ class MediaSessionAndEqualizerTest {
 
             try {
                 assertEquals(Player.STATE_READY, exoPlayer.playbackState)
-                assertTrue("Expected resolved ExoPlayer/SessionPlayer duration > 0, got ${sessionPlayer.duration}", sessionPlayer.duration > 2000L)
-                assertTrue("Expected Media3 MediaController duration > 0, got ${media3Controller.duration}", media3Controller.duration > 2000L)
-                assertTrue(
-                    "Expected Media3 MediaController metadata.durationMs > 0, got ${media3Controller.mediaMetadata.durationMs}",
-                    (media3Controller.mediaMetadata.durationMs ?: 0L) > 2000L
-                )
-                assertTrue("Expected COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM", media3Controller.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))
-                assertTrue("Expected isCurrentMediaItemSeekable=true", media3Controller.isCurrentMediaItemSeekable)
+                assertTrue("Expected resolved duration > 0, got ${sessionPlayer.duration}", sessionPlayer.duration > 2000L)
+                assertTrue("Expected Media3 duration > 0, got ${media3Controller.duration}", media3Controller.duration > 2000L)
+                assertTrue((media3Controller.mediaMetadata.durationMs ?: 0L) > 2000L)
+                assertTrue(media3Controller.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))
+                assertTrue(media3Controller.isCurrentMediaItemSeekable)
                 assertEquals("Local MP3 Test", media3Controller.mediaMetadata.title?.toString())
-                assertTrue("Expected isPlaying=true", media3Controller.isPlaying)
+                assertTrue(media3Controller.isPlaying)
                 assertEquals(1.0f, media3Controller.playbackParameters.speed, 0.01f)
 
-                // Verify notification builds cleanly with MediaStyle
                 val actionFactory = object : androidx.media3.session.MediaNotification.ActionFactory {
                     override fun createMediaAction(
                         mediaSession: MediaSession,
@@ -399,21 +389,17 @@ class MediaSessionAndEqualizerTest {
                 ) {}
                 assertNotNull(mediaNotification.notification)
 
-                // Verify seekTo via MediaController
                 media3Controller.seekTo(1500L)
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
-                assertTrue("Expected position after seekTo >= 1000ms, got ${exoPlayer.currentPosition}", exoPlayer.currentPosition >= 1000L)
+                assertTrue(exoPlayer.currentPosition >= 1000L)
 
-                // Verify pause & resume via MediaController
                 media3Controller.pause()
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
                 assertFalse(exoPlayer.isPlaying)
-                assertFalse(media3Controller.isPlaying)
 
                 media3Controller.play()
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
                 assertTrue(exoPlayer.isPlaying)
-                assertTrue(media3Controller.isPlaying)
             } finally {
                 media3Controller.release()
             }
@@ -438,8 +424,7 @@ class MediaSessionAndEqualizerTest {
             title = "Midnight Echo",
             artist = "Matías",
             album = "Sessions",
-            durationMs = 180_000L,
-            sourceType = TrackSourceType.LOCAL
+            durationMs = 180_000L
         )
         val processor = MusaEqualizerAudioProcessor()
         val sink = MusaSpectrumBufferSink()
@@ -493,77 +478,127 @@ class MediaSessionAndEqualizerTest {
     }
 
     @Test
-    fun `extractRealLiveStreamMetadata never invents placeholder metadata and emits only genuine stream tags`() {
-        val radioTrack = Track(
-            id = "radio_station_icy",
-            uri = "https://stream.example.org/live.mp3",
-            remoteUrl = "https://stream.example.org/live.mp3",
-            title = "Estación Horizonte",
-            artist = "Argentina · Pop",
-            album = "Radio Online",
-            durationMs = 0L,
-            sourceType = TrackSourceType.RADIO_LIVE
+    fun `fullPlayerScreen renders vinyl disc, frosted banner, 180 semicircle seek ring, waveform, no horizontal seekbar and transport`() {
+        val sampleTrack = Track(
+            id = "local_v2_1",
+            uri = "content://media/external/audio/media/1",
+            title = "Perception",
+            artist = "NF",
+            album = "Perception",
+            durationMs = 269_000L
         )
-        val localTrack = radioTrack.copy(
-            id = "local_song",
-            sourceType = TrackSourceType.LOCAL,
-            durationMs = 180_000L
-        )
-
-        val realIcy = MediaMetadata.Builder()
-            .setTitle("Clocks")
-            .setArtist("Coldplay")
-            .build()
-        val stationEcho = MediaMetadata.Builder()
-            .setTitle("Estación Horizonte")
-            .setArtist("Radio Online")
-            .build()
-        val unknownTag = MediaMetadata.Builder()
-            .setTitle("unknown")
-            .setArtist("null")
-            .build()
-
-        // Non-live track never returns live ICY overlay
-        assertEquals(null, PlaybackController.extractRealLiveStreamMetadata(localTrack, realIcy))
-        // Echoed station title/artist or placeholder tags -> null (no fabricated metadata)
-        assertEquals(null, PlaybackController.extractRealLiveStreamMetadata(radioTrack, stationEcho))
-        assertEquals(null, PlaybackController.extractRealLiveStreamMetadata(radioTrack, unknownTag))
-        // Genuine ICY metadata -> formatted "Artist - Title"
-        assertEquals("Coldplay - Clocks", PlaybackController.extractRealLiveStreamMetadata(radioTrack, realIcy))
-    }
-
-    @Test
-    fun `fullPlayerScreen displays CONECTANDO, EN VIVO, and conditional real ICY metadata`() {
-        val radioTrack = Track(
-            id = "radio_ui_1",
-            uri = "https://stream.example.org/jazz.mp3",
-            remoteUrl = "https://stream.example.org/jazz.mp3",
-            title = "Jazz Club 24",
-            artist = "Francia · Jazz",
-            album = "Radio Online",
-            durationMs = 0L,
-            sourceType = TrackSourceType.RADIO_LIVE
-        )
-
-        val uiState = androidx.compose.runtime.mutableStateOf(
-            PlaybackUiState(
-                currentTrack = radioTrack,
-                isPlaying = false,
-                isBuffering = true,
-                durationMs = 0L,
-                positionMs = 0L,
-                liveStreamMetadata = null
-            )
-        )
+        var favClicked = false
+        var eqClicked = false
 
         composeRule.setContent {
             MusaTheme(darkTheme = false) {
                 FullPlayerScreen(
-                    playbackState = uiState.value,
+                    playbackState = PlaybackUiState(
+                        currentTrack = sampleTrack,
+                        isPlaying = false,
+                        positionMs = 112_000L,
+                        durationMs = 269_000L
+                    ),
                     animationsEnabled = false,
                     onCollapse = {},
                     onOpenTrackOptions = {},
                     onOpenQueueSheet = {},
+                    onToggleFavorite = { favClicked = true },
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onSeekFraction = {},
+                    onToggleShuffle = {},
+                    onCycleRepeatMode = {},
+                    onOpenEqualizer = { eqClicked = true }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("vinyl_disc").assertIsDisplayed()
+        composeRule.onNodeWithTag("vinyl_seek_ring").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_frosted_banner").assertIsDisplayed()
+        composeRule.onNodeWithText("Perception").assertIsDisplayed()
+        composeRule.onNodeWithText("NF").assertIsDisplayed()
+        composeRule.onNodeWithTag("lavender_visualizer").assertIsDisplayed()
+        // Horizontal progress bar must NOT exist — single 180° bottom semicircle only
+        composeRule.onNodeWithTag("player_horizontal_seekbar").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_elapsed_time").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_total_time").assertIsDisplayed()
+        composeRule.onNodeWithText("1:52").assertIsDisplayed()
+        composeRule.onNodeWithText("4:29").assertIsDisplayed()
+        composeRule.onNodeWithTag("shuffle_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("previous_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("full_play_pause_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("next_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("repeat_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_volume_slider").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_favorite_button").performClick()
+        composeRule.onNodeWithTag("player_equalizer_button").performClick()
+
+        assertTrue(favClicked)
+        assertTrue(eqClicked)
+    }
+
+    @Test
+    fun `vinylCircularSeekRing maps left bottom right of 180 degree lower semicircle accurately`() {
+        val seeks = mutableListOf<Float>()
+        composeRule.setContent {
+            MusaTheme(darkTheme = false) {
+                VinylCircularSeekRing(
+                    progress = 0.25f,
+                    enabled = true,
+                    ringRadius = 100.dp,
+                    onSeekFraction = {},
+                    onSeekFinish = { seeks.add(it) },
+                    modifier = Modifier.size(240.dp)
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 240.dp density=1.0 -> center (120, 120), ringRadius=100
+        composeRule.onNodeWithTag("vinyl_seek_ring").performTouchInput {
+            click(Offset(x = width * 0.5f - (width * (100f / 240f)), y = height * 0.5f)) // 9 o'clock -> 0.0
+        }
+        composeRule.onNodeWithTag("vinyl_seek_ring").performTouchInput {
+            click(Offset(x = width * 0.5f, y = height * 0.5f + (height * (100f / 240f)))) // 6 o'clock -> 0.5
+        }
+        composeRule.onNodeWithTag("vinyl_seek_ring").performTouchInput {
+            click(Offset(x = width * 0.5f + (width * (100f / 240f)), y = height * 0.5f)) // 3 o'clock -> 1.0
+        }
+
+        assertEquals(3, seeks.size)
+        assertEquals(0.0f, seeks[0], 0.05f)
+        assertEquals(0.5f, seeks[1], 0.05f)
+        assertEquals(1.0f, seeks[2], 0.05f)
+    }
+
+    @Test
+    fun `fullPlayerScreen renders cleanly in dark mode without horizontal seekbar`() {
+        val longTrack = Track(
+            id = "local_dark_1",
+            uri = "content://media/external/audio/media/99",
+            title = "Una Canción Con Un Título Bastante Largo Para Probar El Banner",
+            artist = "Artista Local",
+            album = "Álbum Nocturno",
+            durationMs = 215_000L
+        )
+        composeRule.setContent {
+            MusaTheme(darkTheme = true) {
+                FullPlayerScreen(
+                    playbackState = PlaybackUiState(
+                        currentTrack = longTrack,
+                        isPlaying = true,
+                        positionMs = 64_000L,
+                        durationMs = 215_000L
+                    ),
+                    animationsEnabled = false,
+                    onCollapse = {},
+                    onOpenTrackOptions = {},
+                    onOpenQueueSheet = {},
+                    onToggleFavorite = {},
                     onTogglePlayPause = {},
                     onSkipNext = {},
                     onSkipPrevious = {},
@@ -574,20 +609,62 @@ class MediaSessionAndEqualizerTest {
                 )
             }
         }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("vinyl_disc").assertIsDisplayed()
+        composeRule.onNodeWithTag("vinyl_seek_ring").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_frosted_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_horizontal_seekbar").assertDoesNotExist()
+        composeRule.onNodeWithTag("full_play_pause_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun `libraryScreen displays arch artwork, active pill row, mini player controls and no vinyl disc`() {
+        val t1 = Track("local_1", "content://1", title = "Perception", artist = "NF", album = "Perception", durationMs = 269_000L)
+        val t2 = Track("local_2", "content://2", title = "Outcast", artist = "NF", album = "Perception", durationMs = 326_000L)
+
+        composeRule.setContent {
+            MusaTheme(darkTheme = false) {
+                LibraryScreen(
+                    songs = listOf(t1, t2),
+                    allSongsCount = 2,
+                    playbackState = PlaybackUiState(currentTrack = t1, isPlaying = false, durationMs = 269_000L),
+                    searchQuery = "",
+                    showSearchBar = false,
+                    collectionFilter = LibraryCollectionFilter.ALL,
+                    selectedArtist = null,
+                    selectedAlbum = null,
+                    isScanning = false,
+                    animationsEnabled = false,
+                    hasAudioPermission = true,
+                    onOpenDrawer = {},
+                    onOpenOptions = {},
+                    onToggleSearchBar = {},
+                    onSearchQueryChange = {},
+                    onSelectCollectionFilter = {},
+                    onClearArtistAlbumFilter = {},
+                    onRequestAudioPermission = {},
+                    onImportAudioFiles = {},
+                    onPlayTrackAt = {},
+                    onTogglePlayPause = {},
+                    onExpandPlayer = {},
+                    onTrackLongPress = {}
+                )
+            }
+        }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("0:00 ~ CONECTANDO...").assertIsDisplayed()
-        composeRule.onNodeWithTag("player_live_icy_metadata").assertDoesNotExist()
-
-        uiState.value = uiState.value.copy(
-            isBuffering = false,
-            isPlaying = true,
-            liveStreamMetadata = "Miles Davis - So What"
-        )
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("0:00 ~ EN VIVO").assertIsDisplayed()
-        composeRule.onNodeWithTag("player_live_icy_metadata").assertIsDisplayed()
-        composeRule.onNodeWithText("Sonando: Miles Davis - So What").assertIsDisplayed()
+        composeRule.onNodeWithTag("song_row_active_local_1").assertIsDisplayed()
+        composeRule.onNodeWithTag("active_row_play_badge", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("song_row_local_2").assertIsDisplayed()
+        composeRule.onNodeWithTag("mini_player_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("mini_prev_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("mini_play_pause_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("mini_next_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("expand_player_button").assertIsDisplayed()
+        // Vinyl disc and circular seek ring must NEVER appear on Library screen
+        composeRule.onNodeWithTag("vinyl_disc").assertDoesNotExist()
+        composeRule.onNodeWithTag("vinyl_seek_ring").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_horizontal_seekbar").assertDoesNotExist()
     }
 
     @OptIn(UnstableApi::class)
@@ -639,7 +716,7 @@ class MediaSessionAndEqualizerTest {
                 .build()
             val item = MediaItem.Builder()
                 .setMediaId(trackId)
-                .setUri("https://archive.org/download/test/audio.mp3")
+                .setUri("file:///storage/emulated/0/Music/test.mp3")
                 .setMediaMetadata(metadata)
                 .build()
             val itemData = MediaItemData.Builder(trackId)

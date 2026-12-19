@@ -1,105 +1,5 @@
 package com.example.data.model
 
-enum class TrackSourceType {
-    LOCAL,
-    ARCHIVE_ORG,
-    RADIO_LIVE,
-    CUSTOM_STREAM,
-    DOWNLOADED
-}
-
-enum class RadioCategory(
-    val label: String,
-    val tagQuery: String
-) {
-    POP("Pop", "pop"),
-    ROCK("Rock", "rock"),
-    ELECTRONICA("Electrónica", "electronic"),
-    REGGAETON("Reggaetón", "reggaeton"),
-    MUSICA_LATINA("Música latina", "latin"),
-    CUMBIA("Cumbia", "cumbia"),
-    FOLKLORE("Folklore", "folklore"),
-    CLASICA("Clásica", "classical"),
-    JAZZ("Jazz", "jazz"),
-    NOTICIAS("Noticias", "news"),
-    DEPORTES("Deportes", "sports"),
-    MUSICA_RETRO("Música retro", "retro"),
-    MUSICA_INSTRUMENTAL("Música instrumental", "instrumental"),
-    MUSICA_CRISTIANA("Música cristiana", "christian"),
-    MUSICA_INTERNACIONAL("Música internacional", "world")
-}
-
-data class RadioSearchFilter(
-    val query: String = "",
-    val country: String = "",
-    val city: String = "",
-    val genre: String = "",
-    val language: String = "",
-    val category: RadioCategory? = null
-) {
-    val hasAnyFilter: Boolean
-        get() = query.isNotBlank() ||
-            country.isNotBlank() ||
-            city.isNotBlank() ||
-            genre.isNotBlank() ||
-            language.isNotBlank() ||
-            category != null
-}
-
-data class CustomRadioValidationResult(
-    val isValid: Boolean,
-    val normalizedUrl: String,
-    val detectedContentType: String? = null,
-    val errorMessage: String? = null
-)
-
-data class RadioStation(
-    val id: String,
-    val name: String,
-    val subtitle: String = "",
-    val streamUrl: String,
-    val country: String = "",
-    val city: String = "",
-    val genre: String = "",
-    val language: String = "",
-    val category: String = "",
-    val artworkUrl: String? = null,
-    val formatLabel: String = "",
-    val isFavorite: Boolean = false,
-    val isCustom: Boolean = false,
-    val playCount: Int = 0,
-    val lastPlayedAt: Long = 0L,
-    val dateAdded: Long = System.currentTimeMillis()
-) {
-    val metadataSummary: String
-        get() = listOfNotNull(
-            country.takeIf { it.isNotBlank() },
-            city.takeIf { it.isNotBlank() },
-            genre.ifBlank { category }.takeIf { it.isNotBlank() },
-            formatLabel.takeIf { it.isNotBlank() }
-        ).distinct().joinToString(" • ")
-
-    fun toPlaybackTrack(): Track = Track(
-        id = id,
-        uri = streamUrl,
-        title = name,
-        artist = metadataSummary.ifBlank { subtitle.ifBlank { "Radio Online" } },
-        album = "Radio Online",
-        durationMs = 0L,
-        artworkUri = artworkUrl,
-        sourceType = TrackSourceType.RADIO_LIVE,
-        remoteUrl = streamUrl,
-        isFavorite = isFavorite,
-        playCount = playCount,
-        lastPlayedAt = lastPlayedAt,
-        dateAdded = dateAdded,
-        mimeType = formatLabel.ifBlank { "stream" },
-        licenseName = "Emisión en directo",
-        isAvailable = true,
-        inLibrary = false
-    )
-}
-
 enum class RepeatModeState {
     OFF,
     ALL,
@@ -109,17 +9,10 @@ enum class RepeatModeState {
 enum class LibrarySortOrder(val label: String) {
     TITLE_ASC("Nombre (A-Z)"),
     ARTIST_ASC("Artista (A-Z)"),
+    ALBUM_ASC("Álbum (A-Z)"),
+    RECENTLY_ADDED("Fecha de incorporación"),
     DURATION_DESC("Duración"),
-    RECENTLY_ADDED("Agregadas recientemente"),
     MOST_PLAYED("Más reproducidas")
-}
-
-enum class DownloadStatus {
-    QUEUED,
-    DOWNLOADING,
-    COMPLETED,
-    FAILED,
-    CANCELLED
 }
 
 data class Track(
@@ -130,28 +23,20 @@ data class Track(
     val album: String,
     val durationMs: Long,
     val artworkUri: String? = null,
-    val sourceType: TrackSourceType = TrackSourceType.LOCAL,
-    val remoteUrl: String? = null,
     val localPath: String? = null,
-    val isDownloaded: Boolean = false,
+    val folderName: String = "Almacenamiento local",
     val isFavorite: Boolean = false,
     val playCount: Int = 0,
     val lastPlayedAt: Long = 0L,
     val dateAdded: Long = 0L,
+    val lastModified: Long = 0L,
     val fileSizeBytes: Long = 0L,
     val bitrateKbps: Int = 0,
     val sampleRateHz: Int = 0,
     val mimeType: String = "audio/mpeg",
-    val licenseName: String? = null,
     val isAvailable: Boolean = true,
     val inLibrary: Boolean = true
-) {
-    val isLiveStream: Boolean
-        get() = sourceType == TrackSourceType.RADIO_LIVE && durationMs <= 0L
-
-    val canDownload: Boolean
-        get() = sourceType == TrackSourceType.ARCHIVE_ORG && !remoteUrl.isNullOrBlank() && !isDownloaded
-}
+)
 
 data class PlaylistSummary(
     val id: Long,
@@ -162,37 +47,9 @@ data class PlaylistSummary(
     val tracks: List<Track> = emptyList()
 )
 
-data class OnlineTrackResult(
-    val id: String,
-    val title: String,
-    val artist: String,
-    val album: String,
-    val streamUrl: String,
-    val artworkUrl: String?,
-    val durationMs: Long,
-    val sourceType: TrackSourceType,
-    val licenseName: String?,
-    val formatLabel: String,
-    val isDownloadAllowed: Boolean,
-    val country: String = "",
-    val city: String = "",
-    val genre: String = "",
-    val language: String = ""
-)
-
-data class DownloadRecord(
-    val id: String,
-    val songId: String,
-    val title: String,
-    val artist: String,
-    val artworkUrl: String?,
-    val url: String,
-    val status: DownloadStatus,
-    val progress: Float,
-    val bytesDownloaded: Long,
-    val totalBytes: Long,
-    val localFilePath: String?,
-    val errorMessage: String? = null
+data class FolderSummary(
+    val name: String,
+    val trackCount: Int
 )
 
 data class EqualizerPresetDefinition(
@@ -326,10 +183,9 @@ data class PlaybackUiState(
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
     val volume: Float = 1f,
-    val spectrumBars: List<Float> = List(9) { 0.14f },
-    val equalizerSpectrumBars: List<Float> = List(EqualizerPresets.BAND_COUNT) { 0.10f },
+    val spectrumBars: List<Float> = List(26) { 0.14f },
+    val equalizerSpectrumBars: List<Float> = List(EqualizerPresets.BAND_COUNT) { 0.08f },
     val isPcmActive: Boolean = false,
-    val liveStreamMetadata: String? = null,
     val errorMessage: String? = null
 ) {
     val progress: Float

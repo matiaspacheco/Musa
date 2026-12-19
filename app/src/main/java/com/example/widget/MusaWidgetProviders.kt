@@ -130,22 +130,68 @@ object MusaWidgetUpdater {
         )
     }
 
+    private var cachedArtUri: String? = null
+    private var cachedArtBitmap: Bitmap? = null
+
     private fun loadRoundedArtwork(context: Context, artworkUri: String?): Bitmap? {
+        if (artworkUri == cachedArtUri && cachedArtBitmap?.isRecycled == false) {
+            return cachedArtBitmap
+        }
+        val targetSize = 160
         val raw = runCatching {
             if (!artworkUri.isNullOrBlank() && (artworkUri.startsWith("file://") || artworkUri.startsWith("content://"))) {
-                context.contentResolver.openInputStream(Uri.parse(artworkUri))?.use { stream ->
-                    BitmapFactory.decodeStream(stream)
+                val uri = Uri.parse(artworkUri)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, bounds)
+                }
+                val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, targetSize, targetSize)
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, decodeOpts)
                 }
             } else {
                 null
             }
-        }.getOrNull() ?: BitmapFactory.decodeResource(context.resources, R.drawable.img_default_cover)
+        }.getOrNull() ?: run {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeResource(context.resources, R.drawable.img_default_cover, bounds)
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, targetSize, targetSize)
+            }
+            BitmapFactory.decodeResource(context.resources, R.drawable.img_default_cover, opts)
+        }
 
-        return raw?.let { toRoundedBitmap(it, 160, 28f) }
+        val rounded = raw?.let { toRoundedBitmap(it, targetSize, 28f) }
+        if (raw != null && raw !== rounded && !raw.isRecycled) {
+            raw.recycle()
+        }
+        cachedArtUri = artworkUri
+        cachedArtBitmap = rounded
+        return rounded
+    }
+
+    private fun calculateInSampleSize(outWidth: Int, outHeight: Int, reqWidth: Int, reqHeight: Int): Int {
+        var inSampleSize = 1
+        if (outHeight > reqHeight || outWidth > reqWidth) {
+            val halfHeight = outHeight / 2
+            val halfWidth = outWidth / 2
+            while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
+                inSampleSize *= 2
+            }
+        }
+        return inSampleSize.coerceAtLeast(1)
     }
 
     private fun toRoundedBitmap(src: Bitmap, targetSize: Int, cornerRadius: Float): Bitmap {
-        val scaled = Bitmap.createScaledBitmap(src, targetSize, targetSize, true)
+        val scaled = if (src.width == targetSize && src.height == targetSize) {
+            src
+        } else {
+            Bitmap.createScaledBitmap(src, targetSize, targetSize, true)
+        }
         val out = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -153,6 +199,9 @@ object MusaWidgetUpdater {
         canvas.drawRoundRect(rect, cornerRadius, cornerRadius, paint)
         paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
         canvas.drawBitmap(scaled, 0f, 0f, paint)
+        if (scaled !== src && !scaled.isRecycled) {
+            scaled.recycle()
+        }
         return out
     }
 }

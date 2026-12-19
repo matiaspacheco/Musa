@@ -12,7 +12,6 @@ import com.example.data.model.EqualizerBandUi
 import com.example.data.model.EqualizerPresets
 import com.example.data.model.EqualizerUiState
 import com.example.data.model.Track
-import com.example.data.model.TrackSourceType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,7 +37,7 @@ import kotlin.math.tanh
  * - Garantiza exactamente 10 bandas (31 Hz a 16 kHz) consistentes en todos los dispositivos Android.
  * - Transiciones suaves (gain ramping) sin clics ni saltos bruscos al cambiar presets o sliders.
  * - Evita conflictos con efectos DSP del sistema o del fabricante.
- * - Funciona de forma consistente tanto en archivos locales como en streams compatibles decodificados a PCM.
+ * - Funciona de forma consistente en todos los archivos de audio locales decodificados a PCM.
  */
 @OptIn(UnstableApi::class)
 class MusaEqualizerAudioProcessor : BaseAudioProcessor() {
@@ -375,14 +374,20 @@ class MusaSpectrumBufferSink : TeeAudioProcessor.AudioBufferSink {
 
         _equalizerSpectrumBars.value = eqBars
 
-        // Proyección simétrica de 9 barras para el visualizador del reproductor principal
+        // Proyección simétrica y suavizada para el visualizador de onda lavanda (26 barras)
         val visCount = AppConfig.VISUALIZER_BAR_COUNT
+        val half = (visCount - 1).coerceAtLeast(1) / 2f
         val visBars = List(visCount) { idx ->
-            val srcIdx = ((idx.toFloat() / (visCount - 1).coerceAtLeast(1)) * (eqBars.size - 1))
-                .roundToInt()
-                .coerceIn(0, eqBars.lastIndex)
-            val level = eqBars[srcIdx]
-            (IDLE_VIS_LEVEL + (level - IDLE_EQ_LEVEL) * 0.92f).coerceIn(IDLE_VIS_LEVEL, 1.0f)
+            val t = idx.toFloat() / (visCount - 1).coerceAtLeast(1)
+            val pos = t * (eqBars.size - 1)
+            val lo = pos.toInt().coerceIn(0, eqBars.lastIndex)
+            val hi = (lo + 1).coerceIn(0, eqBars.lastIndex)
+            val frac = pos - lo
+            val interpolated = eqBars[lo] * (1f - frac) + eqBars[hi] * frac
+            val distFromCenter = abs(idx - half) / half.coerceAtLeast(1f)
+            val centerBoost = 1.0f - (distFromCenter * 0.28f)
+            (IDLE_VIS_LEVEL + (interpolated - IDLE_EQ_LEVEL) * 0.96f * centerBoost)
+                .coerceIn(IDLE_VIS_LEVEL, 1.0f)
         }
         _spectrumBars.value = visBars
     }
@@ -503,9 +508,7 @@ class MusaAudioEffectsManager(
         val pcmActive = equalizerProcessor.isPcmFlowActive || spectrumSink.isPcmActive.value
         val statusMsg = when {
             hasPlaybackError ->
-                "No se detectó flujo PCM activo debido a un error en la fuente de audio."
-            isPlayingNow && !pcmActive && currentTrack?.sourceType == TrackSourceType.RADIO_LIVE ->
-                "Este stream online puede omitir búferes PCM locales o usar decodificación externa."
+                "No se detectó flujo PCM activo debido a un error en el archivo de audio."
             isPlayingNow && !pcmActive ->
                 "Esperando búfer PCM del motor de audio para aplicar DSP en vivo."
             else -> null
